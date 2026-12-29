@@ -553,7 +553,11 @@ impl App {
     fn tick(&mut self, t: Tick) {
         match t {
             Tick::Minute => {
+                let previous = self.st.today();
                 self.st.now = util::local_now();
+                if previous != self.st.today() {
+                    self.after(Tick::Github, 0);
+                }
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
@@ -689,10 +693,11 @@ impl App {
                 }
             }
             Tick::Github => {
-                if !self.st.cfg.feeds.github.is_empty() {
-                    if crate::ember::has(&self.st.cfg, smooth_core::config::DesktopWidget::Github) {jobs::commits(&self.link,&self.st.cfg.feeds.github);}
-                    jobs::github(&self.link, &self.st.cfg.feeds.github);
-                    self.after(Tick::Github, 60 * 60_000);
+                if !self.st.cfg.feeds.github.is_empty()
+                    && (crate::github::enabled(&self.st.cfg) || matches!(self.panel(), Some(What::Widget(Island::Github)))) {
+                    self.st.github.request(&self.link, &self.st.cfg.feeds);
+                    self.dirty |= topic::GITHUB;
+                    self.after(Tick::Github, 5 * 60_000);
                 }
             }
             Tick::Limits => {
@@ -1155,10 +1160,11 @@ impl App {
                 st.events = v;
                 self.dirty |= topic::AGENDA;
             }
-            Msg::EmberCommits(user, values) => { if user==st.cfg.feeds.github {st.commits=values;} }
-            Msg::Github(v) => {
-                st.github = v;
-                self.dirty |= topic::GITHUB;
+            Msg::Github(update) => {
+                if st.github.finish(update) {
+                    self.dirty |= topic::GITHUB;
+                    self.after(Tick::Look, 80);
+                }
             }
             Msg::Cursor(interactive, data) => self.cursor_result(interactive, data),
             Msg::Limits(accounts, found) => {
@@ -1785,6 +1791,7 @@ impl App {
                 }
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
+            What::Widget(Island::Github) if self.st.github.due() => self.after(Tick::Github, 0),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => {
                 self.screen_time();
@@ -2180,11 +2187,6 @@ impl App {
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
         if was.look != now.look || was.desktop != now.desktop { self.after(Tick::Look, 100); }
-        let github = smooth_core::config::DesktopWidget::Github;
-        if !crate::ember::has(&was, github) && crate::ember::has(&now, github) && !now.feeds.github.is_empty() {
-            jobs::commits(&self.link,&now.feeds.github);
-        }
-        if was.feeds.github!=now.feeds.github {self.st.commits=None;}
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
@@ -2237,9 +2239,17 @@ impl App {
         if now.general.updates && !was.general.updates {
             self.look_for_update();
         }
-        if was.feeds.github != now.feeds.github {
-            self.st.github.clear();
+        let source_changed = was.feeds.github != now.feeds.github || was.feeds.github_public != now.feeds.github_public;
+        let metric_changed = was.feeds.github_metric != now.feeds.github_metric;
+        let needs_lines = metric_changed && now.feeds.github_metric != smooth_core::config::GithubMetric::Commits
+            && !self.st.github.has_lines();
+        if source_changed || needs_lines || crate::github::enabled(&was) != crate::github::enabled(&now) {
+            self.st.github.reset(source_changed);
             self.later(Tick::Github, 0);
+        }
+        if source_changed || metric_changed {
+            self.dirty |= topic::GITHUB;
+            self.after(Tick::Look, 80);
         }
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
             self.windows();

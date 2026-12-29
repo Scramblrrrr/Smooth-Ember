@@ -22,13 +22,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     // Skip an empty group before fitting widgets, including its padding and gap.
     // Leave the saved order untouched so it can return to its original position.
     let n = st.bar_tasks(ctx.monitor).len();
-    let show_apps = order.contains(&Island::Apps) && (n > 0 || st.cfg.bar.show_start_button);
+    let show_start = st.cfg.bar.start_visible();
+    let show_apps = order.contains(&Island::Apps) && (n > 0 || show_start);
     items.retain(|i| match i.kind {
         Island::Tray => i.w > 0.0,
         Island::Apps => show_apps,
         _ => true,
     });
-    let pad = 2.0 * bar::APP_PAD + if st.cfg.bar.show_start_button { bar::SLOT } else { 0.0 };
+    let pad = 2.0 * bar::APP_PAD + if show_start { bar::SLOT } else { 0.0 };
     ctx.apps = 0;
     loop {
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
@@ -129,6 +130,41 @@ mod tests {
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
+    }
+    #[test]
+    fn home_only_keeps_one_slot_and_restores_every_button_combination() {
+        use Island::*;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920., 1080.);
+        st.cfg.bar.order = vec![Ai, Memory, Gpu, Cpu, Status, Pill, Apps];
+        st.tasks = (0..40).map(|i| smooth_core::tasks::Task { id: i.to_string(), pinned: i < 20, windows: vec![i] }).collect();
+        let shortcuts = st.tasks_on(ctx.monitor);
+        let full = islands(&st, &sh, &mut ctx, None);
+        assert!(ctx.apps > 0 && ctx.apps < st.tasks.len());
+        st.cfg.bar.home_only = true;
+        let compact = islands(&st, &sh, &mut ctx, None);
+        assert_eq!(compact.len(), st.cfg.bar.order.len());
+        assert_eq!(compact.last().unwrap().1.w, 2. * bar::APP_PAD + bar::SLOT);
+        assert!(compact.last().unwrap().1.w < full.last().unwrap().1.w);
+        // Exactly enough space for the launcher and counters, with no room for overflow.
+        ctx.w = compact.last().unwrap().1.right() - compact[0].1.x + 2. * MARGIN;
+        for mask in 0..8 {
+            st.cfg.bar.home_only = false;
+            st.cfg.bar.show_pinned_apps = mask & 1 != 0;
+            st.cfg.bar.show_open_apps = mask & 2 != 0;
+            st.cfg.bar.show_start_button = mask & 4 != 0;
+            let before = islands(&st, &sh, &mut ctx, None);
+            st.cfg.bar.home_only = true;
+            let fitted = islands(&st, &sh, &mut ctx, None);
+            assert_eq!(ctx.apps, 0);
+            assert_eq!(fitted.iter().map(|i| i.0).collect::<Vec<_>>(), st.cfg.bar.order);
+            assert_eq!(fitted.last().unwrap().1.w, 2. * bar::APP_PAD + bar::SLOT);
+            assert_eq!(fitted.last().unwrap().1.right(), ctx.w - MARGIN);
+            assert!(st.bar_tasks(ctx.monitor).is_empty());
+            assert_eq!(st.tasks_on(ctx.monitor), shortcuts);
+            st.cfg.bar.home_only = false;
+            assert_eq!(islands(&st, &sh, &mut ctx, None), before);
+        }
     }
     #[test]
     fn no_app_buttons_releases_the_entire_group_for_counters() {

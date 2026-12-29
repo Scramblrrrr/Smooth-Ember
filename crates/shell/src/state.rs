@@ -153,6 +153,7 @@ pub enum Claude {
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
+    RefreshGithub,
     Cursor(crate::providers::Action),
     ExplorerPreset,
     ReloadDesktop,
@@ -417,8 +418,7 @@ pub struct State {
     pub accounts: Vec<Plan>,
     pub dashboard: crate::providers::Dashboard,
     pub found: crate::jobs::Found,
-    pub commits: Option<Vec<(Date,u32)>>,
-    pub github: Vec<(Date, u8, u32)>,
+    pub github: crate::github::Activity,
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
@@ -507,8 +507,7 @@ impl State {
             accounts: vec![],
             dashboard: Default::default(),
             found: Default::default(),
-            commits: None,
-            github: vec![],
+            github: Default::default(),
             update: Update::default(),
             wallpaper: None,
             wallpapers: vec![],
@@ -602,7 +601,7 @@ impl State {
     pub fn bar_tasks(&self, monitor: isize) -> Vec<Task> {
         let b = &self.cfg.bar;
         let pins = b.show_pinned_apps && (!self.own_only(monitor) || monitor == self.main);
-        if !pins && !b.show_open_apps {
+        if b.home_only || (!pins && !b.show_open_apps) {
             return Vec::new();
         }
         let mut tasks = self.tasks_on(monitor);

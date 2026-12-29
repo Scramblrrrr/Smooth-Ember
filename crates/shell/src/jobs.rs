@@ -55,8 +55,7 @@ pub enum Msg {
     Weather(Option<Weather>),
     Towns(Vec<Town>),
     Events(Vec<Event>),
-    EmberCommits(String,Option<Vec<(Date,u32)>>),
-    Github(Vec<(Date, u8, u32)>),
+    Github(crate::github::Update),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
@@ -389,19 +388,6 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
 fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
-pub fn github(link: &Link, user: &str) {
-    if user.is_empty() || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return;
-    }
-    let url = format!("https://github.com/users/{user}/contributions");
-    let link = link.clone();
-    thread("github", move || {
-        if let Ok(t) = os::web::get(&url) {
-            link.send(Msg::Github(feeds::contributions(&t)));
-        }
-    });
-}
-
 /// Where the status line command leaves what Claude Code told it.
 pub fn claude_file() -> PathBuf {
     data_dir().join("claude.json")
@@ -685,43 +671,4 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
-}
-// Only the aggregate daily commit counts are needed, never tokens or repository names.
-pub fn commits(link:&Link,user:&str){
- if user.is_empty()||!user.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'){return}
- let user=user.to_owned();let link=link.clone();
- thread("ember-commits",move||{
- let result=read_commits(&user);
- link.send(Msg::EmberCommits(user,result))
- });
-}
-fn read_commits(user:&str)->Option<Vec<(Date,u32)>>{
- use std::os::windows::process::CommandExt;
- use std::process::{Command,Stdio};
- let cli=PathBuf::from(std::env::var_os("ProgramFiles")?).join("GitHub CLI").join("gh.exe");
- if !cli.is_file(){return None}
- let now=os::util::now();
- let today=Date::of(os::util::to_local(now));
- let utc=|local:i64|{
- let estimate=local-(os::util::to_local(local)-local);
- local-(os::util::to_local(estimate)-estimate)
- };
- let iso=|v:i64|format!("{}T{:02}:{:02}:{:02}Z",Date::of(v).key(),v/3600%24,v/60%60,v%60);
- let mut q=format!("query {{ user(login:\"{user}\") {{");
- for n in 0..14{
- let d=today.add(n-13);
- let from=iso(utc(d.at(0)));let to=iso((utc(d.add(1).at(0))-1).min(now));
- q+=&format!("d{n}:contributionsCollection(from:\"{from}\",to:\"{to}\"){{totalCommitContributions}} ");
- }
- q+="}}";
- let mut p=Command::new(cli).args(["api","graphql","-f",&format!("query={q}")]).creation_flags(0x08000000).env("GH_PROMPT_DISABLED","1").stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
- let start=Instant::now();
- while p.try_wait().ok()?.is_none(){
- if start.elapsed()>Duration::from_secs(14){let _=p.kill();let _=p.wait();return None}
- std::thread::sleep(Duration::from_millis(100))
- }
- let response=p.wait_with_output().ok()?;
- if !response.status.success(){return None}
- let values:serde_json::Value=serde_json::from_slice(&response.stdout).ok()?;
- (0..14).map(|n|Some((today.add(n-13),values["data"]["user"][format!("d{n}")]["totalCommitContributions"].as_u64()? as u32))).collect()
 }

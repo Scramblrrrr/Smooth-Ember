@@ -194,44 +194,38 @@ fn paint_widget(p: &Painter, st: &State, v: Placement, gpu: Option<(u32, u32)>) 
         }
         W::Github => {
             glass(p, a, y, 478., 205., tint);
-            p.icon(crate::ui::g::CODE, rect(a + 31., y + 28., 24., 26.), 22., col);
-            label(p, "GitHub", a + 65., y + 41., 238., 23., 600, ink, Align::Left);
-            label(p, "Last 14 days", a + 271., y + 41., 173., 16., 400, dim, Align::Right);
-            let mut values = [0u32; 14];
-            if let Some(commits) = &st.commits {
-                for (d, n) in commits {
-                    let i = day.days() - d.days();
-                    if (0..14).contains(&i) {
-                        values[13 - i as usize] = *n
-                    }
-                }
-            } else {
-                for (d, _, n) in &st.github {
-                    let i = day.days() - d.days();
-                    if (0..14).contains(&i) {
-                        values[13 - i as usize] = *n
-                    }
-                }
+            p.icon(crate::ui::g::CODE, rect(a + 31., y + 21., 24., 26.), 22., col);
+            label(p, "GitHub", a + 65., y + 34., 200., 23., 600, ink, Align::Left);
+            if st.cfg.feeds.github.is_empty() {
+                text("Connect a GitHub account", a + 32., y + 95., 414., 23., ink);
+                text("Settings → Weather and accounts", a + 32., y + 135., 414., 16., dim);
+                return;
             }
-            let sum: u32 = values.iter().sum();
-            let max = values.iter().copied().max().unwrap_or(1).max(1) as f32;
-            text(
-                &if st.commits.is_some() {
-                    format!("{sum} commits")
-                } else if st.github.is_empty() {
-                    "Waiting for GitHub".into()
-                } else {
-                    format!("{sum} contributions")
-                },
-                a + 32.,
-                y + 96.,
-                414.,
-                25.,
-                ink,
-            );
-            for (i, v) in values.iter().enumerate() {
-                let h = 4. + 44. * (*v as f32 / max);
-                p.fill(rect(a + 32. + i as f32 * 30., y + 174. - h, 24., h), 3., if *v == 0 { dim.alpha(0.24) } else { col.alpha(0.55 + 0.45 * (*v as f32 / max)) })
+            label(p, "Last 14 days", a + 271., y + 34., 173., 16., 400, dim, Align::Right);
+            let metric = st.cfg.feeds.github_metric;
+            let values: [_; 14] = std::array::from_fn(|i| st.github.value(day.add(i as i64 - 13), metric));
+            let quantity = views::widgets::github_quantity(values[13], metric);
+            label(p, &format!("{quantity} today"), a + 32., y + 76., 414., 25., 550, ink, Align::Left);
+            text(&st.github.status(), a + 32., y + 176., 414., 15., dim);
+
+            // Negative net changes extend below the same zero line. A hollow
+            // mark means there is no reading, a solid dash means zero.
+            let high = values.iter().flatten().copied().max().unwrap_or(0).max(0) as f32;
+            let low = values.iter().flatten().copied().min().unwrap_or(0).min(0) as f32;
+            let scale = 42. / (high - low).max(1.);
+            let zero = y + 148. + low * scale;
+            for (i, v) in values.into_iter().enumerate() {
+                let x = a + 32. + i as f32 * 30.;
+                match v {
+                    None => p.stroke(rect(x, zero - 1.5, 24., 3.), 1.5, 1., dim.alpha(0.22)),
+                    Some(0) => p.fill(rect(x, zero - 2., 24., 4.), 2., dim.alpha(0.35)),
+                    Some(n) => {
+                        let h = ((n as f32).abs() * scale).max(5.);
+                        let top = if n > 0 { zero - h } else { zero };
+                        let color = if n > 0 { col } else { dim };
+                        p.fill(rect(x, top, 24., h), 2.5, if i == 13 { color } else { color.alpha(0.65) });
+                    }
+                }
             }
         }
         W::Cpu | W::Gpu | W::Ram | W::Disk | W::System => {
@@ -539,7 +533,7 @@ pub fn check(gfx: &Rc<Gfx>, st: &mut State, out: &str, scale: f32, demo: bool) -
         st.day = st.today();
         st.accounts = crate::jobs::codex_home().and_then(|p| crate::jobs::codex(p.join("sessions"), crate::jobs::age(&p.join("auth.json")))).into_iter().collect();
         st.accounts.extend(crate::allowances::plans(true, true));
-        st.github.clear();
+        st.github = Default::default();
         st.track = None;
         st.weather = None;
         st.gpu = crate::gpu::Gpu::open().and_then(|g| g.sample());

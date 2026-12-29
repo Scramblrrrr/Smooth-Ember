@@ -48,6 +48,13 @@ pub fn run(args: &[String]) -> Result<()> {
                 &serde_json::json!({"individualUsage":{"plan":{"autoPercentUsed":0,"apiPercentUsed":0}},"billingCycleEnd":now+26*86400}),
                 &serde_json::json!({"usagePercent":0.248,"nextResetTimestampUtc":now+86400}),now));
         }
+        if has("home-only") { st.cfg.bar.home_only = true; }
+        if has("github-offline") { st.github = Default::default(); }
+        if let Some(metric) = val("metric") {
+            if let Some(m) = smooth_core::config::GithubMetric::ALL.into_iter().find(|m| m.label().eq_ignore_ascii_case(metric)) {
+                st.cfg.feeds.github_metric = m;
+            }
+        }
         if has("gpu") { st.gpu = Some((18,42)); }
         if let Some(p) = val("cover").and_then(|p| os::image::load(p, 512).ok()) {
             let tint = smooth_core::color::accent(&p.rgba());
@@ -64,6 +71,7 @@ pub fn run(args: &[String]) -> Result<()> {
             if has("winter"){
                 st.day = Date::new(2026, 12, 28);
                 st.now = st.day.at(2 * 60 + 15);
+                if !has("github-offline") { st.github = crate::github::Activity::demo(st.day); }
                 if let Some(w)=st.weather.as_mut(){w.temp=1.}
             }
             st.editor.screen=match val("display") {Some("left")=>1,Some("tv")=>2,_=>0};
@@ -88,10 +96,12 @@ pub fn run(args: &[String]) -> Result<()> {
                 let index=st.cfg.bar.order.iter().position(|v|*v==Island::Memory).map_or(0,|p|p+1);
                 st.cfg.bar.order.insert(index,Island::Gpu);
             }
+            if has("home-only") { st.cfg.bar.home_only = true; }
             if has("no-bar") { st.cfg.bar.order.clear(); }
             if has("winter") {
                 st.day = Date::new(2026, 12, 28);
                 st.now = st.day.at(2 * 60 + 15);
+                if !has("github-offline") { st.github = crate::github::Activity::demo(st.day); }
                 if let Some(w) = st.weather.as_mut() { w.temp = 1.; }
             }
             if has("clean") {
@@ -729,7 +739,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
     ];
     st.found = crate::jobs::Found { t3: Some(2), claude: true, ..Default::default() };
-    st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
+    st.github = crate::github::Activity::demo(day);
     for d in 0..7 {
         for (i, a) in ids.iter().enumerate().take(5) {
             st.screen.add(day.add(-d), a, 900 * (5 - i as i64) + d * 700);

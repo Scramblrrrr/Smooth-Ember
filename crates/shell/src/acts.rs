@@ -65,6 +65,7 @@ impl App {
                 let json = crate::explorer::preset(&self.st);
                 self.act(Act::Copy(json), at);
             }
+            Act::RefreshGithub => self.after(Tick::Github, 0),
             Act::ReloadDesktop => self.reload_desktop(),
             Act::Arrange(a) => self.arrange(a),
             Act::MoveWidget(index, ..) => self.arrange(crate::ember::editor::Action::Select(index)),

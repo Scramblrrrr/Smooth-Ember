@@ -278,9 +278,12 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Bar => {
             l.section("App buttons");
-            l.toggle("Show pinned apps", "Keep your shortcuts on the bar even when closed", cfg.bar.show_pinned_apps, |c| c.bar.show_pinned_apps ^= true);
-            l.toggle("Show open apps", "Show running apps, including ones you haven’t pinned", cfg.bar.show_open_apps, |c| c.bar.show_open_apps ^= true);
-            l.toggle("Show Start button", "Turn off all three to remove the entire app section", cfg.bar.show_start_button, |c| c.bar.show_start_button ^= true);
+            l.toggle("Home only", "Keep the Start button and hide all app icons. Turn off to restore your layout.", cfg.bar.home_only, |c| c.bar.home_only ^= true);
+            if !cfg.bar.home_only {
+                l.toggle("Show pinned apps", "Keep your shortcuts on the bar even when closed", cfg.bar.show_pinned_apps, |c| c.bar.show_pinned_apps ^= true);
+                l.toggle("Show open apps", "Show running apps, including ones you haven’t pinned", cfg.bar.show_open_apps, |c| c.bar.show_open_apps ^= true);
+                l.toggle("Show Start button", "Turn off all three to remove the entire app section", cfg.bar.show_start_button, |c| c.bar.show_start_button ^= true);
+            }
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
@@ -515,8 +518,23 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
-            l.section(tr("Accounts"));
-            l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
+            l.section("GitHub");
+            l.field("Account", "Enter a username or paste a GitHub profile URL", Field::Github, tr("User name"));
+            l.choose("Daily activity", "Bar and desktop widget", &super::widgets::github_metrics(cfg.feeds.github_metric));
+            l.note("Count commits or lines of code across repositories and forks. Changed adds insertions and deletions. Net subtracts deletions from insertions.");
+            l.toggle("Public only", "Skip GitHub CLI and exclude private repositories", cfg.feeds.github_public, |c| c.feeds.github_public ^= true);
+            if !cfg.feeds.github_public {
+                l.note("For private repositories, run gh auth login in a terminal and sign in as the account above. Ember uses GitHub CLI when available and falls back to public activity.");
+            }
+            if !cfg.feeds.github.is_empty() {
+                if !crate::github::enabled(cfg) {
+                    l.button("Activity paused", "Add GitHub to your bar or desktop to start tracking", "Add to bar", Act::Set(Rc::new(|c| c.bar.set_island(Island::Github, true))));
+                } else if st.github.busy {
+                    l.row("Activity", &st.github.status(), 0.0);
+                } else {
+                    l.button("Activity", &st.github.status(), tr("Refresh"), Act::RefreshGithub);
+                }
+            }
         }
         Page::Privacy => {
             l.section(tr("What stays here"));
@@ -524,7 +542,8 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("Login codes are forgotten when Smooth closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
-            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            l.note("Weather uses Open-Meteo. Calendars use the addresses you add. Web searches open in your browser.");
+            l.note("When you add a GitHub account, Ember requests commit activity from GitHub. It can use your GitHub CLI sign-in for private repositories and forks. Turn on Public only in Weather and accounts to skip GitHub CLI.");
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {

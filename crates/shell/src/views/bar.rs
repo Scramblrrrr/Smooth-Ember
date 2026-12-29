@@ -78,6 +78,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = match i {
+            Island::Github => Some(s.detail.clone()),
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
             Island::Gpu => Some(format!("GPU · {}", s.detail)),
             Island::ShowDesktop => Some(s.label.clone()),
@@ -99,6 +100,14 @@ fn detail(st: &State, i: Island) -> String {
             DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
         }),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
+        Island::Github => {
+            if st.cfg.feeds.github.is_empty() {
+                return "Add a GitHub account to track daily activity".into();
+            }
+            let metric = st.cfg.feeds.github_metric;
+            let n = super::widgets::github_quantity(st.github.value(st.today(), metric), metric);
+            format!("GitHub · {n} today · {}", st.github.status())
+        }
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
@@ -427,17 +436,26 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
         }
         Island::Github => {
-            let today = st.github.iter().find(|d| d.0 == day).map_or(0, |d| d.2);
+            let metric = st.cfg.feeds.github_metric;
+            let today = crate::github::format(st.github.value(day, metric), metric, true);
             f.icon(g::CODE, 14.0, c.dim);
-            f.gap(8.0);
-            f.text(&today.to_string(), 13.0, 600, c.text);
+            f.gap(6.0);
+            f.text(&today, 13.0, 600, c.text);
             f.gap(5.0);
-            f.text(tr("today"), 12.5, 400, c.dim);
-            f.gap(9.0);
+            f.text(metric.label(), 12.0, 400, c.dim);
+            f.gap(8.0);
             for i in (0..7).rev() {
-                let level = st.github.iter().find(|d| d.0 == day.add(-i)).map_or(0, |d| d.1);
-                f.add(10.0, |ui, r| ui.p.fill(r.center(10.0, 10.0), 3.0, level_color(&c, level)));
-                f.gap(if i > 0 { 3.0 } else { 0.0 });
+                let d = day.add(-i);
+                f.add(8.0, |ui, r| {
+                    if let Some(value) = st.github.value(d, metric) {
+                        ui.p.fill(r.center(8.0, 8.0), 2.5, level_color(&c, st.github.level(d, metric), value < 0));
+                    } else {
+                        ui.p.stroke(r.center(7.0, 7.0), 2.0, 1.0, c.rim);
+                    }
+                });
+                if i > 0 {
+                    f.gap(2.0);
+                }
             }
         }
         Island::ScreenTime => {
@@ -469,10 +487,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
 pub fn utc(_: &State) -> i64 {
     smooth_platform::util::now()
 }
-pub fn level_color(c: &Palette, level: u8) -> Color {
+pub fn level_color(c: &Palette, level: u8, negative: bool) -> Color {
+    let ink = if negative { c.text } else { c.accent };
     match level {
         0 => c.track,
-        n => c.accent.alpha([0.35, 0.55, 0.78, 1.0][(n as usize - 1).min(3)]),
+        n => ink.alpha([0.35, 0.55, 0.78, 1.0][(n as usize - 1).min(3)]),
     }
 }
 
@@ -480,11 +499,12 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
     let icon = st.cfg.bar.icon_size;
     let tasks = st.bar_tasks(ctx.monitor);
-    if tasks.is_empty() && !st.cfg.bar.show_start_button {
+    let show_start = st.cfg.bar.start_visible();
+    if tasks.is_empty() && !show_start {
         return;
     }
     f.gap(APP_PAD);
-    if st.cfg.bar.show_start_button {
+    if show_start {
         f.add(SLOT, |ui, r| {
             let a = r.center(36.0, 32.0);
             ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });

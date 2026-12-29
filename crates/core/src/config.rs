@@ -279,6 +279,8 @@ pub struct Bar {
     pub show_pinned_apps: bool,
     pub show_open_apps: bool,
     pub show_start_button: bool,
+    /// Temporarily override all three choices without losing the previous layout.
+    pub home_only: bool,
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
@@ -300,6 +302,10 @@ pub struct Bar {
 }
 
 impl Bar {
+    pub fn start_visible(&self) -> bool {
+        self.home_only || self.show_start_button
+    }
+
     /// Place a newly enabled GPU next to memory, preserving manual arrangements on reload.
     pub fn set_island(&mut self, island: Island, enabled: bool) {
         if island.fixed() || self.order.contains(&island) == enabled {
@@ -387,6 +393,8 @@ pub struct Games {
 #[serde(default)]
 pub struct Feeds {
     pub github: String,
+    pub github_metric: GithubMetric,
+    pub github_public: bool,
     pub calendars: Vec<String>,
     pub clipboard: bool,
 }
@@ -473,6 +481,7 @@ impl Default for Bar {
             show_pinned_apps: true,
             show_open_apps: true,
             show_start_button: true,
+            home_only: false,
             floating_panels: false,
             hide: Hide::Never,
             reserve_space: true,
@@ -514,9 +523,41 @@ impl Default for Games {
         Self { step_aside: true, exes: vec![] }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GithubMetric {
+    #[default]
+    Commits,
+    Added,
+    Removed,
+    Changed,
+    Net,
+}
+impl GithubMetric {
+    pub const ALL: [Self; 5] = [Self::Commits, Self::Added, Self::Removed, Self::Changed, Self::Net];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Commits => "Commits",
+            Self::Added => "Added",
+            Self::Removed => "Removed",
+            Self::Changed => "Changed",
+            Self::Net => "Net",
+        }
+    }
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::Commits => "commits",
+            Self::Added => "lines added",
+            Self::Removed => "lines removed",
+            Self::Changed => "lines changed",
+            Self::Net => "net lines",
+        }
+    }
+}
+
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true }
+        Self { github: String::new(), github_metric: GithubMetric::Commits, github_public: false, calendars: vec![], clipboard: true }
     }
 }
 
@@ -630,6 +671,17 @@ impl Config {
 mod tests {
     use super::*;
     #[test]
+    fn github_settings_upgrade_and_round_trip() {
+        let mut cfg = Config::parse("[feeds]\ngithub='tester'");
+        assert_eq!(cfg.feeds.github_metric, GithubMetric::Commits);
+        assert!(!cfg.feeds.github_public);
+        for metric in GithubMetric::ALL {
+            cfg.feeds.github_metric = metric;
+            cfg.feeds.github_public = true;
+            assert_eq!(Config::parse(&toml::to_string(&cfg).unwrap()).feeds, cfg.feeds);
+        }
+    }
+    #[test]
     fn desktop_layout_roundtrip_and_upgrade() {
         let c = Config::parse("[look]\nember_clock=false\n[desktop]\nmain=[]\ntv=[{kind='clock',style=2,x=812,scale=157,offset_minutes=-90},{kind='player'}]");
         assert_eq!(c.desktop.main, Some(vec![]));
@@ -651,13 +703,16 @@ mod tests {
     fn app_button_visibility_preserves_older_layouts_and_pins() {
         let mut c = Config::parse("[bar]\npins = [\"mail\", \"terminal\"]\norder = [\"apps\", \"status\", \"ai\", \"pill\"]");
         assert!(c.bar.show_pinned_apps && c.bar.show_open_apps && c.bar.show_start_button);
+        assert!(!c.bar.home_only);
         let order = c.bar.order.clone();
-        for mask in 0..8 {
+        for mask in 0..16 {
             c.bar.show_pinned_apps = mask & 1 != 0;
             c.bar.show_open_apps = mask & 2 != 0;
             c.bar.show_start_button = mask & 4 != 0;
+            c.bar.home_only = mask & 8 != 0;
             let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
             assert_eq!(saved.bar, c.bar);
+            assert_eq!(saved.bar.start_visible(), mask & 12 != 0);
             assert_eq!(saved.bar.order, order);
             assert_eq!(saved.bar.pins.unwrap(), ["mail", "terminal"]);
         }

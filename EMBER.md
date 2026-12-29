@@ -1,14 +1,35 @@
-# Smooth Ember · Build 5
+# Smooth Ember · Build 6
 
 A native Windows 11 x64 desktop and dock based on Smooth 0.6.0. The built-in file browser has been removed. Win+E and your pinned yellow folder open Windows File Explorer. No Wallpaper Engine, separate Ember server or command window is required. Smooth retains its recovery guard.
 
-## Updating from Build 4
+## Updating from an earlier build
 
 Quit the old copy from **Settings → About → Quit**, extract this build in a new folder and start **Smooth-Ember.exe**. The existing profile is reused. Your original app order, pins and desktop switches are preserved.
 
 ### Make room on the bar
 
-Open **Settings → Bar → App buttons**. Switch off **Show pinned apps** and **Show open apps** to keep only Start. Switch off **Show Start button** too to reclaim the entire section. You can keep either group separately. A pinned program can still appear as a running window when only open apps are enabled. Hiding apps retains the pin list and keyboard shortcuts. Add GPU, Memory and AI limits under **Bar → Islands**.
+Open **Settings → Bar → App buttons** and turn on **Home only**. The four-square Start button stays in place. The app icons and overflow button disappear, freeing space for widgets. Turning the switch off restores the previous **Show pinned apps**, **Show open apps** and **Show Start button** choices. Pins and keyboard shortcuts stay intact. Add GPU, Memory and AI limits under **Bar → Islands**.
+
+### GitHub activity
+
+1. Under **Settings → Weather and accounts → GitHub**, enter your username or profile URL and press Enter. Add GitHub to **Bar → Islands** or place the GitHub widget on a desktop.
+2. For private repositories, install [GitHub CLI](https://cli.github.com/) in its default Windows location and run `gh auth login` for github.com with the same account. Grant read access to the repositories you want counted. The widget uses your existing CLI sign-in and sends no token to Ember. To skip the CLI, enable **Public only**.
+3. Choose a metric under **Daily activity** or click the GitHub widget on the bar. The bar and desktop follow the same choice. Hover a date to see the daily value. Click the refresh arrow for an immediate check. Automatic checks run about every five minutes while GitHub is enabled.
+
+| Metric | Daily value |
+| --- | --- |
+| Commits | Unique authored commits, including commits on forks and other branches |
+| Added | Lines inserted |
+| Removed | Lines deleted |
+| Changed | Insertions plus deletions |
+| Net | Insertions minus deletions |
+
+Ember groups GitHub commits by author timestamp using the PC's local time zone. A commit with the same SHA on two branches or forks counts once. Only pushed work associated with the selected account counts. These are Git diff totals, including non-code files. A replacement contributes an insertion and a deletion. The streak always counts days with commits and continues through yesterday while today is still open.
+
+**GitHub CLI** checks accessible owned, collaborative and organization repositories plus recent contributions. **Public only** checks indexed public commits, public repositories and forks you own, and branches in public collaborations it discovers. It can miss work on unindexed branches in other people's repositories. Deleted branches, unlinked author emails and inaccessible repositories can leave gaps.
+
+**Partial** indicates a gap such as an API limit or unavailable line statistics. A dash indicates an unknown value. Public line totals load newest first and may need several refreshes. **Stale** means a check failed and the last readings remain visible. History is cached in memory. The widget stores the username and preferences in the local profile and never saves diffs or commit messages.
+
 
 ### Arrange your desktop
 
@@ -62,7 +83,7 @@ Windows updates can change which surfaces accept effects. The file list, in part
 - By default the primary display shows date, time, weather and media. The left display shows a calendar, weekly Codex usage, Cursor and Grok Bot summaries, GitHub and system counters. The TV on the right has a static background. Configure dock monitors separately under Bar.
 - The Windows compositor moves a narrow light along three masks computed when a desktop surface is created. The masks include soft streaks of mist along the ridges. The desktop has no software animation timer. A covered or maximized display pauses motion at the next coverage check, normally within two seconds. Windows animation preferences are respected.
 - The GPU gauge and desktop monitor share one sampling thread. A visible GPU island or open popup can continue sampling while the desktop is covered. The counter needs NVML from the NVIDIA driver and displays the first NVIDIA device. Missing sensors show an unavailable status.
-- Desktop widgets are click-through. Use the dock for controls. Apple Music and other players must publish a Windows media session. Weather and accounts controls the location and GitHub username. GitHub checks hourly, using GitHub CLI if available, with public contributions as a fallback. Weather needs an internet connection and uses [Open-Meteo](https://open-meteo.com/) data under CC BY 4.0.
+- Desktop widgets are click-through. Use the dock for controls. Apple Music and other players must publish a Windows media session. Weather and accounts controls the location and GitHub username. See [GitHub activity](#github-activity) for sign-in and coverage. Weather needs an internet connection and uses [Open-Meteo](https://open-meteo.com/) data under CC BY 4.0.
 - If placement fails, try Settings → Ember → Desktop surfaces → Reload. Compatibility mode uses a nonactivating window that may cover icons or disappear with Show Desktop. Turn it off to retry placement behind icons. The display count reports created surfaces.
 - The profile at `%LOCALAPPDATA%\Smooth-Ember` contains config.toml and diagnostics. For placement problems check ember-host.txt, ember-fallback.txt and ember-error.txt. SMOOTH_HOME can override this directory for development. The package includes no personal profile and adds no startup entry or automatic upstream updates.
 
@@ -86,6 +107,6 @@ Reference implementations consulted include [CodexBar](https://github.com/steipe
 
 `.\Smooth-Ember.exe --render ember-check check.png` exercises hidden native surfaces, first paint while covered, pause and resume, a disposable frame, local quotas and system counters. It writes ember-check.txt in the profile. This diagnostic leaves the active taskbar alone. Add the `demo` flag to use example data for the desktop checks and test native resizing, movement, visibility and removal on all three display roles. The `settings-arrange` render accepts `display=left` or `display=tv`. Other render modes such as widget-ai, widget-gpu, settings-ember, ember-main and ember-left use demonstration data. The optional flags `quotas` and `gpu` add example readings. Offscreen checks do not validate an actual web sign-in, the appearance of individual Explorer versions or interactive taskbar replacement.
 
-Based on [Smooth](https://github.com/fursonek/smooth) at f8599a83c7216d11eca02cb884f4af203839281f. Local changes on 2026-12-28 include desktop composition, Explorer frame styling, usage tracking, GPU monitoring, per-display widget editing, independent app visibility, media rendering, preferences and diagnostics. The source snapshot contains the six crates, build metadata and licenses. It excludes upstream release automation, promotional assets and film tools. GPL-3.0-only. See LICENSE and individual crate notices. No endorsement by upstream or Microsoft.
+Based on [Smooth](https://github.com/fursonek/smooth) at f8599a83c7216d11eca02cb884f4af203839281f. Local changes on 2026-12-28 include desktop composition, Explorer frame styling, usage tracking, GPU monitoring, per-display widget editing, Home only, GitHub commit and line metrics, independent app visibility, media rendering, preferences and diagnostics. The source snapshot contains the six crates, build metadata and licenses. It excludes upstream release automation, promotional assets and film tools. GPL-3.0-only. See LICENSE and individual crate notices. No endorsement by upstream or Microsoft.
 
 Build in Source with Rust stable MSVC and Windows SDK using `cargo build --locked --release -p smooth-shell`. The output is `target\release\smooth.exe`. Run `cargo test --locked --profile fast --workspace` for the Rust tests. The dashboard script has offline tests in `node --test crates/shell/src/connection/usage.test.cjs`. The additional Windows integration test uses a hidden WebView2 window, temporary profile and offline data for both login and refresh. Run it with `cargo test --locked --profile fast -p smooth-shell offline_webview_reads_both_cursor_buckets -- --ignored`. This build uses Rust 1.93.0 and the included lockfile.

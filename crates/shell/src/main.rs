@@ -5,6 +5,7 @@ mod allowances;
 mod connection;
 mod explorer;
 mod gpu;
+mod github;
 mod acts;
 mod app;
 mod clips;

@@ -177,7 +177,7 @@ pub(super) fn key(st: &State, v: Placement, gpu: Option<(u32, u32)>) -> String {
         W::Clock => format!("{}{}", st.now / 60, st.h24()),
         W::Calendar | W::Date => format!("{:?}{}", st.today(), st.cfg.general.week_starts_monday),
         W::Usage => format!("{}{:?}{:?}{}", st.now / 60, st.cfg.ai, st.accounts, crate::providers::summary(st)),
-        W::Github => format!("{:?}{:?}{:?}", st.today(), st.github.iter().rev().take(14).collect::<Vec<_>>(), st.commits),
+        W::Github => format!("{:?}:{:?}:{}:{}:{}", st.today(), st.cfg.feeds.github_metric, st.github.revision, st.github.busy, st.cfg.feeds.github),
         W::Gpu => format!("{gpu:?}"),
         W::Cpu => format!("{:.0}", st.stats.cpu * 100.),
         W::Ram => format!("{}:{}", st.stats.mem_used >> 20, st.stats.mem_total >> 20),

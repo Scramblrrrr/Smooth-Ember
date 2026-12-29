@@ -82,7 +82,7 @@ pub fn topics(w: &What) -> u32 {
         What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
         What::Island(I::Ai) => LIMITS | CLOCK,
         What::Widget(I::Ai) => LIMITS | CLOCK | SCREEN,
-        What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
+        What::Island(I::Github) | What::Widget(I::Github) => GITHUB | CLOCK,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(_) => VIEW,
@@ -100,6 +100,7 @@ pub fn topics(w: &What) -> u32 {
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
         What::Settings(Page::Arrange) => VIEW | CLOCK | MEDIA | STATS | WEATHER | LIMITS | GITHUB,
+        What::Settings(Page::Feeds) => VIEW | EDIT | ICONS | UPDATE | GITHUB,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }

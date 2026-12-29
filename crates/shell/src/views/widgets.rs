@@ -2,8 +2,8 @@
 use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::config::{Count, Island, Seat};
-use smooth_core::date::{Date, DAY};
+use smooth_core::config::{Count, GithubMetric, Island, Seat};
+use smooth_core::date::DAY;
 use smooth_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
@@ -32,7 +32,10 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + providers_height(st) + if plans(st).next().is_none() && crate::providers::count(st) == 0 { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
-            Island::Github => (400.0, 260.0),
+            Island::Github => {
+                let height: f32 = if st.cfg.feeds.github.is_empty() { 212.0 } else { 376.0 };
+                (456.0_f32.min(ctx.w - 24.0), height.min(max))
+            }
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
@@ -387,41 +390,137 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     }
 }
 
+pub(super) fn github_metrics(current: GithubMetric) -> Vec<(String, bool, Act)> {
+    GithubMetric::ALL
+        .into_iter()
+        .map(|m| {
+            let action = Act::Set(std::rc::Rc::new(move |c| c.feeds.github_metric = m));
+            (m.label().into(), current == m, action)
+        })
+        .collect()
+}
+
+pub(crate) fn github_quantity(value: Option<i64>, metric: GithubMetric) -> String {
+    let unit = match (value, metric) {
+        (Some(1), GithubMetric::Commits) => "commit",
+        (Some(1), GithubMetric::Added) => "line added",
+        (Some(1), GithubMetric::Removed) => "line removed",
+        (Some(1), GithubMetric::Changed) => "line changed",
+        (Some(1 | -1), GithubMetric::Net) => "net line",
+        _ => metric.unit(),
+    };
+    format!("{} {unit}", crate::github::format(value, metric, false))
+}
+
 fn github(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let user = &st.cfg.feeds.github;
-    title(ui, &mut a, "GitHub", user);
-    if user.is_empty() || st.github.is_empty() {
-        ui.empty(rect(a.x, a.y, a.w, a.h - 46.0), g::CODE, if user.is_empty() { tr("Whose contributions?") } else { tr("Nothing to show yet") }, tr("Enter a user name in settings"));
-        ui.button(a.cut_bottom(36.0), None, tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::Feeds)));
+    let settings = Act::Open(What::Settings(Page::Feeds));
+    if user.is_empty() {
+        let button = a.cut_bottom(36.0);
+        ui.empty(a, g::CODE, "GitHub activity", "Add a username to track commits and lines of code");
+        ui.button(button, None, tr("Open settings"), Kind::Normal, settings);
         return;
     }
+
+    let metric = st.cfg.feeds.github_metric;
     let today = st.today();
-    let sum = |n: i64| st.github.iter().filter(|d| d.0 > today.add(-n) && d.0 <= today).map(|d| d.2 as u64).sum::<u64>();
-    let row = a.cut_top(56.0).columns(3, 8.0);
-    for (r, (l, v)) in row.into_iter().zip([(tr("Today"), sum(1)), (tr("Week"), sum(7)), (tr("Streak"), streak(st, today))]) {
-        ui.card(r);
-        ui.text(&v.to_string(), rect(r.x + 13.0, r.y + 7.0, r.w - 20.0, 24.0), 18.0, 600, c.text);
-        ui.text(l, rect(r.x + 13.0, r.y + 31.0, r.w - 20.0, 16.0), 11.5, 400, c.dim);
+    let profile = Act::Url(format!("https://github.com/{user}"));
+    let mut header = a.cut_top(30.0);
+    ui.p.icon(g::CODE, header.cut_left(23.0), 18.0, c.accent);
+    header.cut_left(6.0);
+    ui.text("GitHub", header.cut_left(66.0), 16.0, 600, c.text);
+    ui.icon_button(header.cut_right(30.0), g::SETTINGS, tr("Settings"), settings).tip = Some(tr("Weather and accounts").into());
+    let handle = format!("@{user}");
+    let link = header.cut_left((ui.p.measure(&handle, 13.0, 400) + 14.0).min(header.w));
+    ui.text(&handle, link.inset(5.0, 0.0), 13.0, 400, c.dim);
+    ui.spot(link, tr("Open profile"), 10.0, profile.clone()).tip = Some(format!("{} · {handle}", tr("Open profile")));
+
+    a.cut_top(10.0);
+    let start = ui.out.spots.len();
+    ui.segments(a.cut_top(34.0), &github_metrics(metric));
+    for (s, m) in ui.out.spots[start..].iter_mut().zip(GithubMetric::ALL) {
+        s.tip = Some(match m {
+            GithubMetric::Changed => "Lines added + lines removed".into(),
+            GithubMetric::Net => "Lines added − lines removed · Gray marks a net decrease".into(),
+            _ => format!("Daily {}", m.unit()),
+        });
     }
-    a.cut_top(12.0);
+    a.cut_top(10.0);
+
+    let mut footer = a.cut_bottom(30.0);
+    if !st.github.busy {
+        ui.icon_button(footer.cut_right(30.0), g::REFRESH, tr("Refresh"), Act::RefreshGithub).tip = Some(tr("Refresh").into());
+    }
+    ui.text(&st.github.status(), footer, 12.5, 400, c.dim);
+    a.cut_bottom(9.0);
+    ui.p.fill(a.cut_bottom(1.0), 0.5, c.line);
+
+    let count = |v| crate::github::format(v, metric, false);
+    let streak = st.github.streak(today);
+    let known = |d| st.github.value(d, GithubMetric::Commits).is_some();
+    let days = if known(today) && (streak > 0 || known(today.add(-1))) { plural(streak, "day", "days") } else { "—".into() };
+    let daily = st.github.value(today, metric);
+    let stats = [(tr("Today"), count(daily)), ("Last 7 days", count(st.github.total(today, 7, metric))), ("Commit streak", days)];
+    for (i, (mut r, (name, value))) in a.cut_top(66.0).columns(3, 8.0).into_iter().zip(stats).enumerate() {
+        ui.card(r);
+        r = r.inset(12.0, 8.0);
+        let size = (21.0 * r.w / ui.p.measure(&value, 21.0, 600).max(r.w)).max(12.0);
+        let color = if i == 0 && daily.is_some() { c.accent } else { c.text };
+        ui.text(&value, r.cut_top(30.0), size, 600, color);
+        ui.text(name, r, 12.0, 400, c.dim);
+    }
+    if a.h >= 98.0 {
+        github_calendar(ui, a.inset(0.0, 10.0), profile);
+    }
+}
+
+fn github_calendar(ui: &mut Ui, mut a: Rect, profile: Act) {
+    let (st, c) = (ui.st, ui.c);
+    let today = st.today();
+    let metric = st.cfg.feeds.github_metric;
     let weeks = 24;
     let first = today.week_start(st.cfg.general.week_starts_monday).add(-(weeks - 1) * 7);
-    let cell = (a.w + 3.0) / weeks as f32;
-    for d in &st.github {
-        let n = d.0.days() - first.days();
-        if n >= 0 && d.0 <= today {
-            ui.p.fill(rect(a.x + (n / 7) as f32 * cell, a.y + (n % 7) as f32 * cell, cell - 3.0, cell - 3.0), 3.4, level_color(&c, d.1));
+    let labels = a.cut_top(18.0);
+    let days = a.cut_left(36.0);
+    let w = a.w / weeks as f32;
+    let h = a.h / 7.0;
+    for row in 0..7 {
+        let day = first.add(row).weekday();
+        if matches!(day, 0 | 2 | 4) {
+            ui.text(weekday_short(day), rect(days.x, days.y + row as f32 * h, days.w, h), 11.0, 400, c.dim);
         }
     }
-    let area = rect(a.x, a.y, a.w, 7.0 * cell);
-    ui.spot(area, tr("Open profile"), 6.0, Act::Url(format!("https://github.com/{user}"))).glow = None;
-}
-fn streak(st: &State, today: Date) -> u64 {
-    let n = |d: Date| st.github.iter().find(|x| x.0 == d).map_or(0, |x| x.2);
-    // Today does not break the streak until it is over.
-    let start = if n(today) > 0 { 0 } else { 1 };
-    (start..400i64).take_while(|i| n(today.add(-i)) > 0).count() as u64
+    for week in 0..weeks {
+        let x = a.x + week as f32 * w;
+        let start = first.add(week * 7);
+        if (week == 0 && start.add(14).m == start.m || start.d <= 7) && x + 27.0 <= labels.right() {
+            let month: String = smooth_core::i18n::month(start.m).chars().take(3).collect();
+            ui.text(&month, rect(x, labels.y, 30.0, labels.h), 11.0, 400, c.dim);
+        }
+        for row in 0..7 {
+            let d = start.add(row);
+            if d > today {
+                break;
+            }
+            let r = rect(x, a.y + row as f32 * h, w, h);
+            let value = st.github.value(d, metric);
+            let cell = r.inset(1.5, 1.5);
+            let reading = if let Some(n) = value {
+                ui.p.fill(cell, 3.5, level_color(&c, st.github.level(d, metric), n < 0));
+                github_quantity(value, metric)
+            } else {
+                ui.p.stroke(cell, 3.5, 1.0, c.line);
+                tr("Not available").into()
+            };
+            if d == today {
+                ui.p.stroke(cell.inset(-0.5, -0.5), 4.0, 1.0, c.dim);
+            }
+            let tip = format!("{} · {reading}", smooth_core::i18n::long_date(d));
+            let spot = ui.spot(r, &tip, 4.0, profile.clone());
+            spot.tip = Some(tip);
+        }
+    }
 }
 
 fn screen(ui: &mut Ui, mut a: Rect) {
@@ -576,6 +675,31 @@ pub fn body(ui: &mut Ui, w: &What) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_choices_change_only_the_shared_metric() {
+        let mut cfg = smooth_core::config::Config::default();
+        cfg.feeds.github_public = true;
+        cfg.feeds.github = "example".into();
+        let mut expected = cfg.clone();
+        for (metric, (label, selected, action)) in GithubMetric::ALL.into_iter().zip(github_metrics(GithubMetric::Removed)) {
+            assert_eq!(label, metric.label());
+            assert_eq!(selected, metric == GithubMetric::Removed);
+            let Act::Set(apply) = action else { panic!("expected a setting") };
+            apply(&mut cfg);
+            expected.feeds.github_metric = metric;
+            assert_eq!(cfg, expected);
+        }
+    }
+
+    #[test]
+    fn github_readings_distinguish_unknown_zero_and_singular() {
+        assert_eq!(github_quantity(None, GithubMetric::Commits), "— commits");
+        assert_eq!(github_quantity(Some(0), GithubMetric::Commits), "0 commits");
+        assert_eq!(github_quantity(Some(1), GithubMetric::Commits), "1 commit");
+        assert_eq!(github_quantity(Some(1), GithubMetric::Added), "1 line added");
+        assert!(github_quantity(Some(-1), GithubMetric::Net).ends_with(" net line"));
+    }
 
     fn example() -> State {
         let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
