@@ -117,12 +117,34 @@ pub fn load(path: &str, max: u32) -> Result<Pixels> {
     }
 }
 pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {
+    decode_frame(bytes, max, false)
+}
+
+/// Every cover surface uses a square crop. Crop before scaling so a widescreen
+/// thumbnail has the same detail budget as an album of the same height.
+pub(crate) fn decode_cover(bytes: &[u8]) -> Result<Pixels> {
+    decode_frame(bytes, 512, true)
+}
+
+fn decode_frame(bytes: &[u8], max: u32, square: bool) -> Result<Pixels> {
     unsafe {
         let f = wic()?;
         let s = f.CreateStream()?;
         s.InitializeFromMemory(bytes)?;
         let d = f.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
-        copy_out(&f, &d.GetFrame(0)?.cast()?, max)
+        let src = d.GetFrame(0)?.cast::<IWICBitmapSource>()?;
+        if square {
+            let (mut w, mut h) = (0, 0);
+            src.GetSize(&mut w, &mut h)?;
+            if w != h && w.min(h) > 0 {
+                let side = w.min(h);
+                let crop = WICRect { X: ((w - side) / 2) as i32, Y: ((h - side) / 2) as i32, Width: side as i32, Height: side as i32 };
+                let clip = f.CreateBitmapClipper()?;
+                clip.Initialize(&src, &crop)?;
+                return copy_out(&f, &clip.cast()?, max);
+            }
+        }
+        copy_out(&f, &src, max)
     }
 }
 pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
@@ -233,6 +255,34 @@ pub fn trim(p: Pixels) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn artwork_crops_before_resizing_and_does_not_enlarge_small_covers() {
+        // Uncompressed, 32-bit BMP with a white square between black side bars.
+        fn sample(side: u32) -> Vec<u8> {
+            let mut bmp = vec![0; (54 + side * side * 8) as usize];
+            bmp[..2].copy_from_slice(b"BM");
+            for (i, v) in [(2, bmp.len() as u32), (10, 54), (14, 40), (18, 2 * side), (22, side)] {
+                bmp[i..i + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            bmp[26] = 1;
+            bmp[28] = 32;
+            for row in bmp[54..].chunks_exact_mut(side as usize * 8) {
+                row[2 * side as usize..6 * side as usize].fill(255);
+            }
+            bmp
+        }
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        for side in [16, 600] {
+            let bytes = sample(side);
+            let art = decode_cover(&bytes).unwrap();
+            assert_eq!((art.w, art.h), (side.min(512), side.min(512)));
+            assert!(art.bgra.iter().all(|&v| v == 255));
+            let plain = decode(&bytes, 0).unwrap();
+            assert_eq!((plain.w, plain.h), (side * 2, side));
+        }
+        unsafe { CoUninitialize() };
+    }
+
     #[test]
     fn trimming_keeps_the_drawing() {
         let mut p = Pixels { w: 32, h: 32, bgra: vec![0; 32 * 32 * 4] };

@@ -28,14 +28,15 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Gpu => (300.0, PAD * 2.0 + 30.0 + 92.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
-            Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
+            Island::Ai => (404.0, (PAD * 2.0 + 34.0 + providers_height(st) + if plans(st).next().is_none() && crate::providers::count(st) == 0 { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
-                let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
+                let n = st.bar_tasks(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
             }
             _ => (300.0, 200.0),
@@ -74,6 +75,15 @@ pub fn draw(ui: &mut Ui, w: &What) {
             title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
             big(ui, &mut a, v, tr("in use"));
             top(ui, a, true);
+        }
+        Island::Gpu => {
+            if let Some((load, temp)) = st.gpu {
+                title(ui, &mut a, "NVIDIA GPU", &format!("{temp} °C"));
+                big(ui, &mut a, load as f32 / 100.0, tr("in use"));
+            } else {
+                title(ui, &mut a, "GPU", "NVIDIA · NVML");
+                ui.empty(a, g::SCREEN, tr("Not available"), "");
+            }
         }
         Island::Cpu => {
             title(ui, &mut a, tr("Processor"), "");
@@ -142,7 +152,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
         }
         Island::Apps => {
-            let tasks = st.tasks_on(ui.ctx.monitor);
+            let tasks = st.bar_tasks(ui.ctx.monitor);
             let rest = &tasks[ui.ctx.apps.min(tasks.len())..];
             for (n, t) in rest.iter().enumerate() {
                 let r = rect(12.0 + (n % 5) as f32 * 84.0, 12.0 + (n / 5) as f32 * 86.0, 84.0, 86.0).inset(2.0, 2.0);
@@ -262,9 +272,15 @@ pub fn window_name(w: &Window) -> String {
 }
 /// The accounts of the panel.
 fn plans(st: &State) -> impl Iterator<Item = &Plan> {
-    st.accounts.iter().zip(seats(&st.cfg.ai, &st.accounts)).filter(|x| x.1 != Seat::Hidden).map(|x| x.0)
+    st.accounts.iter().zip(seats(&st.cfg.ai, &st.accounts)).filter(|(p, seat)| *seat != Seat::Hidden && !matches!(p.id.as_str(), "cursor" | "grokbot" | "cursor-grok")).map(|x| x.0)
 }
 const HEAD: f32 = 30.0;
+fn providers_height(st: &State) -> f32 {
+    match crate::providers::count(st) {
+        0 => 0.0,
+        n => n as f32 * 27.0 + 24.0,
+    }
+}
 const LIMIT: f32 = 44.0;
 const LINE: f32 = 20.0;
 /// The worst that is about to happen to an account.
@@ -283,13 +299,28 @@ fn plans_height(st: &State) -> f32 {
 fn limits(ui: &mut Ui, mut a: Rect) {
     let st = ui.st;
     let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
-    let what = if st.cfg.ai.count == Count::Left { tr("what is left") } else { tr("what is used") };
+    let what = if plans(st).next().is_none() { "" } else if st.cfg.ai.count == Count::Left { tr("what is left") } else { tr("what is used") };
     let w = ui.p.measure(tr("AI limits"), 15.0, 600) + 9.0;
-    ui.text(what, rect(a.x + w, a.y + 1.0, a.w - w - 30.0, 24.0), 12.5, 400, ui.c.faint);
+    let hint = if !what.is_empty() && crate::providers::count(st) != 0 {
+        format!("Bars show {what}")
+    } else { what.to_owned() };
+    ui.text(&hint, rect(a.x + w, a.y + 1.0, a.w - w - 30.0, 24.0), 12.5, 400, ui.c.faint);
     title(ui, &mut a, tr("AI limits"), "");
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
     a.cut_top(4.0);
+    if crate::providers::count(st) > 0 {
+        let mut providers = a.cut_top(providers_height(st));
+        providers.h -= 10.0;
+        ui.card(providers);
+        let mut rows = providers.inset(15.0, 7.0);
+        for (name, detail) in crate::providers::rows(st) {
+            let mut row = rows.cut_top(27.0);
+            ui.text(&name, row.cut_left(125.0), 13.0, 600, ui.c.text);
+            ui.right(&detail, row, 12.5, 400, ui.c.dim);
+        }
+    }
     if plans(st).next().is_none() {
+        if crate::providers::count(st) > 0 { return; }
         let foot = a.cut_bottom(36.0);
         ui.empty(a, g::BOLT, tr("No numbers yet"), tr("Choose where they should come from"));
         ui.button(foot, None, tr("Choose sources"), Kind::Normal, Act::Open(What::Settings(Page::Ai)));
@@ -311,8 +342,8 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
         None => letter(ui.p, &c, &p.maker, icon),
     }
     h.cut_left(9.0);
-    if now - p.seen > 1800 {
-        let old = tr("Last seen {} ago").replace("{}", &span(now - p.seen));
+    if p.id == "codex" || now - p.seen > 1800 {
+        let old = tr("Last seen {} ago").replace("{}", &span((now - p.seen).max(1)));
         let w = ui.p.measure(&old, 11.5, 400) + 4.0;
         ui.right(&old, h.cut_right(w), 11.5, 400, c.faint);
     }

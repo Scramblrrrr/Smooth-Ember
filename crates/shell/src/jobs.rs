@@ -22,6 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
 pub enum Msg {
+    Cursor(bool, Result<Vec<Plan>,String>),
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
@@ -34,7 +35,7 @@ pub enum Msg {
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<(u32,u32)>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -54,6 +55,7 @@ pub enum Msg {
     Weather(Option<Weather>),
     Towns(Vec<Town>),
     Events(Vec<Event>),
+    EmberCommits(String,Option<Vec<(Date,u32)>>),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
@@ -196,6 +198,7 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
 
 #[derive(Clone, Copy)]
 pub struct StatsAsk {
+    pub gpu: bool,
     pub disks: bool,
     pub disk_activity: bool,
     pub top: Option<bool>,
@@ -207,7 +210,23 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
-        while let Ok(mut ask) = rx.recv() {
+        let mut gpu = None;
+        let mut retry_gpu = Instant::now();
+        loop {
+            // If every stats consumer disappears, release the driver and sleep indefinitely.
+            let mut ask = if gpu.is_some() {
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(ask) => ask,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        gpu = None;
+                        continue;
+                    }
+                }
+            } else {
+                let Ok(ask) = rx.recv() else { break };
+                ask
+            };
             while let Ok(next) = rx.try_recv() {
                 ask = next;
             }
@@ -219,7 +238,20 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
                     None
                 }
             };
-            link.send(Msg::Stats(now, list));
+            if !ask.gpu {
+                gpu = None;
+            } else if gpu.is_none() && Instant::now() >= retry_gpu {
+                gpu = crate::gpu::Gpu::open();
+                if gpu.is_none() {
+                    retry_gpu = Instant::now() + Duration::from_secs(60);
+                }
+            }
+            let reading = gpu.as_ref().and_then(|g| g.sample());
+            if gpu.is_some() && reading.is_none() {
+                gpu = None;
+                retry_gpu = Instant::now() + Duration::from_secs(10);
+            }
+            link.send(Msg::Stats(now, list, reading));
         }
     });
     tx
@@ -374,7 +406,7 @@ pub fn github(link: &Link, user: &str) {
 pub fn claude_file() -> PathBuf {
     data_dir().join("claude.json")
 }
-fn age(p: &std::path::Path) -> Option<i64> {
+pub(crate) fn age(p: &std::path::Path) -> Option<i64> {
     Some(p.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
 }
 /// What the search for limits came upon.
@@ -421,6 +453,7 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         if let Some(home) = &home {
             all.extend(codex(home.join("sessions"), codex_since));
         }
+        all.extend(crate::allowances::plans(cfg.cursor,cfg.grok_bot));
         let files = t3_files();
         let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
         // It reads all accounts together, so one that stayed behind was removed there.
@@ -447,9 +480,12 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
         });
         // A slow custom source may have kept this worker alive across an account switch.
-        if home.as_ref().and_then(|p| age(&p.join("auth.json"))) == codex_since {
-            link.send(Msg::Limits(all, found));
+        let current = home.as_ref().and_then(|p| age(&p.join("auth.json")));
+        if current != codex_since {
+            all.retain(|plan| plan.id != "codex");
+            found.codex_since = current;
         }
+        link.send(Msg::Limits(all, found));
     });
 }
 /// A page, asked for at most every five minutes.
@@ -483,31 +519,144 @@ fn claude_app(f: Dated) -> Option<Plan> {
     }
     usage::claude_app(&kept.as_ref()?.1, os::util::now())
 }
-fn codex_home() -> Option<PathBuf> {
+pub(crate) fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex")))
 }
-fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
+#[derive(Default)]
+struct CodexIndex {
+    root: PathBuf,
+    since: Option<i64>,
+    scanned: Option<Instant>,
+    files: Vec<PathBuf>,
+    // Only keep the timestamp, byte count and parsed limits between polls.
+    readings: std::collections::HashMap<PathBuf, (std::time::SystemTime, u64, Option<Plan>)>,
+}
+
+impl CodexIndex {
+    fn refresh(&mut self, root: PathBuf, since: Option<i64>) -> Option<Plan> {
+        if self.root != root || self.since != since {
+            *self = Self { root, since, ..Self::default() };
+        }
+        let mut recent = std::collections::BTreeSet::new();
+        let mut add = |path: PathBuf, meta: std::fs::Metadata| {
+            if !meta.is_file() || path.extension().is_none_or(|e| e != "jsonl") {
+                return;
+            }
+            if let Ok(time) = meta.modified() {
+                recent.insert((time, path, meta.len()));
+                if recent.len() > 32 {
+                    recent.pop_first();
+                }
+            }
+        };
+        // Codex resumes sessions inside their original day folders. Re-index
+        // those occasionally, polling only recent files and today's folder otherwise.
+        if self.scanned.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            self.scanned = Some(Instant::now());
+            let mut pending = vec![(self.root.clone(), 0)];
+            while let Some((dir, depth)) = pending.pop() {
+                for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                    let Ok(meta) = entry.metadata() else { continue };
+                    if depth == 3 {
+                        add(entry.path(), meta);
+                    } else if meta.is_dir() && entry.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                        pending.push((entry.path(), depth + 1));
+                    }
+                }
+            }
+        } else {
+            for file in &self.files {
+                if let Ok(meta) = file.symlink_metadata() {
+                    add(file.clone(), meta);
+                }
+            }
+            let today = Date::of(os::util::local_now());
+            let dir = self.root.join(format!("{:04}/{:02}/{:02}", today.y, today.m, today.d));
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    add(entry.path(), meta);
+                }
+            }
+        }
+        self.files = recent.iter().map(|(_, path, _)| path.clone()).collect();
+        self.readings.retain(|path, _| self.files.contains(path));
+        let candidates: Vec<_> = recent.into_iter().rev().filter_map(|entry| {
+            Some((entry.0.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64, entry))
+        }).collect();
+        let mut budget = 8 << 20;
+        usage::newest_codex_plan(&candidates, since, |(time, path, len), fallback| {
+            let previous = self.readings.get(path);
+            if let Some((t, n, plan)) = previous {
+                if (t, n) == (time, len) {
+                    return plan.clone();
+                }
+            }
+            let appended = previous.filter(|(t, n, _)| t <= time && n < len);
+            let prior = appended.and_then(|(_, _, p)| p.clone());
+            let start = appended.map_or(0, |(_, n, _)| n.saturating_sub(64 << 10));
+            let size = (*len - start).min(2 << 20);
+            if budget < size {
+                return prior;
+            }
+            let Ok(reading) = codex_tail(path, *len, size, fallback, &mut budget) else { return prior };
+            let plan = reading.or(prior);
+            self.readings.insert(path.clone(), (*time, *len, plan.clone()));
+            plan
+        })
+    }
+}
+
+fn codex_tail(path: &std::path::Path, len: u64, size: u64, fallback: i64, budget: &mut u64) -> std::io::Result<Option<Plan>> {
     use std::io::{Read, Seek, SeekFrom};
-    // Year, month, day: the newest folders are the last ones by name.
-    let newest = |p: &PathBuf| {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();
-        v.sort();
-        v.reverse();
-        v
-    };
-    let days = newest(&root).into_iter().take(2).flat_map(|y| newest(&y).into_iter().take(2)).flat_map(|m| newest(&m).into_iter().take(4));
-    let mut files: Vec<_> = days.take(6).flat_map(|d| newest(&d)).filter_map(|f| Some((age(&f)?, f))).collect();
-    files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    files.truncate(5);
-    usage::newest_codex(&files, since, |f| {
-        // The limits are repeated all the time, so the end of the file is enough.
-        let mut f = std::fs::File::open(f).ok()?;
-        let len = f.metadata().ok()?.len();
-        f.seek(SeekFrom::Start(len.saturating_sub(512 << 10))).ok()?;
-        let mut b = vec![];
-        f.read_to_end(&mut b).ok()?;
-        Some(b)
-    })
+    let mut file = std::fs::File::open(path)?;
+    let mut end = len;
+    let mut partial = vec![];
+    while end > len - size {
+        let start = end.saturating_sub(64 << 10).max(len - size);
+        let mut chunk = vec![0; (end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        *budget -= end - start;
+        file.read_exact(&mut chunk)?;
+        chunk.append(&mut partial);
+        // Keep the interrupted first line for the next iteration. A long
+        // non-event line must not force an unbounded allocation.
+        let head = if start == 0 { 0 } else { chunk.iter().position(|&b| b == b'\n').map_or(chunk.len(), |n| n + 1) };
+        if let Some(plan) = usage::codex(&String::from_utf8_lossy(&chunk[head..]), fallback) {
+            return Ok(Some(plan));
+        }
+        chunk.truncate(head.min(64 << 10));
+        partial = chunk;
+        end = start;
+    }
+    Ok(None)
+}
+
+pub(crate) fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
+    static INDEX: std::sync::LazyLock<Mutex<CodexIndex>> = std::sync::LazyLock::new(Default::default);
+    INDEX.lock().ok()?.refresh(root, since)
+}
+
+#[test]
+fn codex_resumed_session_and_appended_events() {
+    use std::io::Write;
+    let root = std::env::temp_dir().join(format!("smooth-codex-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let dir = root.join("2022/01/01");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rollout-old.jsonl");
+    let event = r#"{"timestamp":120,"type":"event_msg","payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":52}}}}"#;
+    std::fs::write(&path, format!("{event}\n{}\n", "x".repeat(750_000))).unwrap();
+    let mut index = CodexIndex::default();
+    let mut poll = |since| index.refresh(root.clone(), Some(since)).map(|p| p.seen);
+    assert_eq!(poll(100), Some(120));
+    assert_eq!(poll(100), Some(120));
+    let append = |s: &str| writeln!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(), "{s}").unwrap();
+    append(&event.replace("120", "140"));
+    assert_eq!(poll(100), Some(140));
+    append("{}");
+    assert_eq!(poll(100), Some(140));
+    assert_eq!(poll(150), None);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
@@ -536,4 +685,43 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+// Only the aggregate daily commit counts are needed, never tokens or repository names.
+pub fn commits(link:&Link,user:&str){
+ if user.is_empty()||!user.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'){return}
+ let user=user.to_owned();let link=link.clone();
+ thread("ember-commits",move||{
+ let result=read_commits(&user);
+ link.send(Msg::EmberCommits(user,result))
+ });
+}
+fn read_commits(user:&str)->Option<Vec<(Date,u32)>>{
+ use std::os::windows::process::CommandExt;
+ use std::process::{Command,Stdio};
+ let cli=PathBuf::from(std::env::var_os("ProgramFiles")?).join("GitHub CLI").join("gh.exe");
+ if !cli.is_file(){return None}
+ let now=os::util::now();
+ let today=Date::of(os::util::to_local(now));
+ let utc=|local:i64|{
+ let estimate=local-(os::util::to_local(local)-local);
+ local-(os::util::to_local(estimate)-estimate)
+ };
+ let iso=|v:i64|format!("{}T{:02}:{:02}:{:02}Z",Date::of(v).key(),v/3600%24,v/60%60,v%60);
+ let mut q=format!("query {{ user(login:\"{user}\") {{");
+ for n in 0..14{
+ let d=today.add(n-13);
+ let from=iso(utc(d.at(0)));let to=iso((utc(d.add(1).at(0))-1).min(now));
+ q+=&format!("d{n}:contributionsCollection(from:\"{from}\",to:\"{to}\"){{totalCommitContributions}} ");
+ }
+ q+="}}";
+ let mut p=Command::new(cli).args(["api","graphql","-f",&format!("query={q}")]).creation_flags(0x08000000).env("GH_PROMPT_DISABLED","1").stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
+ let start=Instant::now();
+ while p.try_wait().ok()?.is_none(){
+ if start.elapsed()>Duration::from_secs(14){let _=p.kill();let _=p.wait();return None}
+ std::thread::sleep(Duration::from_millis(100))
+ }
+ let response=p.wait_with_output().ok()?;
+ if !response.status.success(){return None}
+ let values:serde_json::Value=serde_json::from_slice(&response.stdout).ok()?;
+ (0..14).map(|n|Some((today.add(n-13),values["data"]["user"][format!("d{n}")]["totalCommitContributions"].as_u64()? as u32))).collect()
 }

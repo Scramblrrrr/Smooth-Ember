@@ -60,6 +60,14 @@ impl App {
                     self.open(w, Some(at.monitor), from)
                 }
             }
+            Act::Cursor(action) => self.cursor_dashboard(action),
+            Act::ExplorerPreset => {
+                let json = crate::explorer::preset(&self.st);
+                self.act(Act::Copy(json), at);
+            }
+            Act::ReloadDesktop => self.reload_desktop(),
+            Act::Arrange(a) => self.arrange(a),
+            Act::MoveWidget(index, ..) => self.arrange(crate::ember::editor::Action::Select(index)),
             Act::Close => self.close(true),
 
             Act::App(id) => self.app(&id, at.monitor),
@@ -398,7 +406,6 @@ impl App {
                 self.st.claude_ready = crate::install::claude_ready();
                 self.dirty |= topic::VIEW | topic::LIMITS;
             }
-            Act::LookForUpdate => self.look_for_update(),
             Act::Update => {
                 if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
                     self.st.update.stage = Stage::Fetching(0.0);

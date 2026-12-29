@@ -1,4 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod ember;
+mod providers;
+mod allowances;
+mod connection;
+mod explorer;
+mod gpu;
 mod acts;
 mod app;
 mod clips;
@@ -40,6 +46,7 @@ const HELP: &str = "smooth [option]
 const PATIENCE: Duration = Duration::from_secs(2);
 
 fn main() {
+    ember::profile();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
@@ -56,7 +63,7 @@ fn main() {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_language(util::system_look().language);
     match first {
-        "" | "--try" => run(first == "--try"),
+        "" | "--try" => run(trial_mode(first)),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");
@@ -83,6 +90,16 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+fn trial_mode(option: &str) -> bool {
+    option == "--try"
+}
+
+#[test]
+fn taskbar_is_managed_unless_trial_is_explicit() {
+    assert!(!trial_mode(""));
+    assert!(trial_mode("--try"));
 }
 
 fn run(trial: bool) {

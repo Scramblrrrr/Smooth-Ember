@@ -14,6 +14,7 @@ use smooth_core::{rect, Rect};
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
 pub const SLOT: f32 = 42.0;
+pub const APP_PAD: f32 = 5.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
 /// The picture of a screenshot in the pill.
@@ -78,6 +79,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         // Without words on it, it says them when pointed at.
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
+            Island::Gpu => Some(format!("GPU · {}", s.detail)),
             Island::ShowDesktop => Some(s.label.clone()),
             _ => None,
         };
@@ -90,6 +92,7 @@ fn detail(st: &State, i: Island) -> String {
     let s = &st.stats;
     match i {
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
+        Island::Gpu => st.gpu.map_or_else(|| tr("Not available").into(), |(load, temp)| format!("{} · {temp} °C", smooth_core::i18n::percent(load))),
         Island::Cpu => percent(s.cpu),
         Island::Disk => s.disks.first().map_or(String::new(), |d| match st.cfg.bar.disk {
             DiskShows::Free => format!("{}: {}", d.letter, tr("{} free").replace("{}", &bytes(d.free))),
@@ -132,6 +135,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
         Island::Memory => w("Memory"),
+        Island::Gpu => w("GPU"),
         Island::Cpu => w("Processor"),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
@@ -147,7 +151,11 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
 /// The AI accounts on the bar, each with the limit that stands for it.
 fn on_bar(st: &State) -> impl Iterator<Item = (&smooth_core::usage::Plan, smooth_core::usage::Window)> {
     let seats = smooth_core::usage::seats(&st.cfg.ai, &st.accounts);
-    st.accounts.iter().zip(seats).filter(|x| x.1 == smooth_core::config::Seat::Bar).filter_map(|(p, _)| Some((p, p.main(st.cfg.ai.number, utc(st))?)))
+    st.accounts.iter().zip(seats).filter(|x| x.1 == smooth_core::config::Seat::Bar).filter_map(|(p, _)| {
+        let mut w = p.main(st.cfg.ai.number, utc(st))?;
+        w.used = crate::providers::displayed_usage(p, w.used);
+        Some((p, w))
+    })
 }
 
 pub fn percent(v: f32) -> String {
@@ -332,6 +340,18 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(6.0);
             f.sized(&bytes(s.mem_used), &bytes(s.mem_total), 12.5, 400, c.dim);
         }
+        Island::Gpu => {
+            if let Some((load, _)) = st.gpu {
+                gauge(f, load as f32 / 100.0, g::SCREEN);
+            } else {
+                f.add(24.0, |ui, r| ui.p.icon(g::SCREEN, r, 15.0, c.dim));
+            }
+            f.gap(7.0);
+            f.text("GPU", 11.5, 600, c.dim);
+            f.gap(5.0);
+            let usage = st.gpu.map_or_else(|| "—".into(), |(load, _)| smooth_core::i18n::percent(load));
+            f.sized(&usage, &smooth_core::i18n::percent(100), 13.0, 600, c.text);
+        }
         Island::Cpu => {
             let v = st.stats.cpu;
             f.icon(g::CPU, 15.0, c.dim);
@@ -459,15 +479,20 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
     let icon = st.cfg.bar.icon_size;
-    f.gap(5.0);
-    f.add(SLOT, |ui, r| {
-        let a = r.center(36.0, 32.0);
-        ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });
-        let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
-        s.alt = Act::Open(What::Menu(Menu::Power));
-        s.pic = Some(START.into());
-    });
-    let tasks = st.tasks_on(ctx.monitor);
+    let tasks = st.bar_tasks(ctx.monitor);
+    if tasks.is_empty() && !st.cfg.bar.show_start_button {
+        return;
+    }
+    f.gap(APP_PAD);
+    if st.cfg.bar.show_start_button {
+        f.add(SLOT, |ui, r| {
+            let a = r.center(36.0, 32.0);
+            ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });
+            let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
+            s.alt = Act::Open(What::Menu(Menu::Power));
+            s.pic = Some(START.into());
+        });
+    }
     let n = tasks.len().min(ctx.apps);
     for t in &tasks[..n] {
         f.add(SLOT, |ui, r| {
@@ -513,7 +538,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             ui.spot(r.center(36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
         });
     }
-    f.gap(5.0);
+    f.gap(APP_PAD);
 }
 
 /// What an agent is up to.

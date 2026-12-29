@@ -4,10 +4,10 @@ fn main() {
     let mut r = winresource::WindowsResource::new();
     r.set_icon("res/smooth.ico")
         .set_manifest_file("res/smooth.manifest")
-        .set("ProductName", "Smooth")
-        .set("FileDescription", "Smooth")
+        .set("ProductName", "Smooth Ember")
+        .set("FileDescription", "Smooth Ember")
         .set("CompanyName", "Smooth contributors")
-        .set("OriginalFilename", "smooth.exe")
+        .set("OriginalFilename", "Smooth-Ember.exe")
         .set("InternalName", "smooth")
         .set("LegalCopyright", "Smooth contributors, GPL-3.0");
     if let Err(e) = r.compile() {

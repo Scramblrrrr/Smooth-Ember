@@ -152,6 +152,8 @@ pub struct Run {
 }
 
 pub struct App {
+    explorer_style: crate::explorer::Explorer,
+    desktops: Vec<crate::ember::Desktop>,
     pub gfx: Rc<Gfx>,
     pub st: State,
     pub motion: Motion,
@@ -168,6 +170,7 @@ pub struct App {
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
+    limits_busy: bool,
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
     agents_at: Option<(u64, std::time::SystemTime)>,
@@ -275,6 +278,8 @@ impl App {
             loader: Loader::new(&link),
         };
         let mut a = App {
+            explorer_style: Default::default(),
+            desktops: Vec::new(),
             gfx,
             st,
             motion: Motion::default(),
@@ -290,6 +295,7 @@ impl App {
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
+            limits_busy: false,
             used_up: HashMap::new(),
             agents_at: None,
             hover: None,
@@ -354,6 +360,7 @@ impl App {
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
+        // A local fork must never install upstream updates over itself.
         a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
@@ -492,8 +499,8 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let measured = |i: &Island| matches!(i, Island::Memory | Island::Gpu | Island::Cpu | Island::Disk | Island::Network);
+        let stats = self.desktops.iter().any(|d| d.wants_stats()) || widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
@@ -566,7 +573,8 @@ impl App {
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
                 let ask = StatsAsk {
-                    disks: widget == Some(Island::Disk) || disk_bar,
+                    gpu: widget == Some(Island::Gpu) || bar && self.st.cfg.bar.order.contains(&Island::Gpu) || self.desktops.iter().any(|d| d.needs(smooth_core::config::DesktopWidget::Gpu)),
+                    disks: widget == Some(Island::Disk) || disk_bar || self.desktops.iter().any(|d|d.needs(smooth_core::config::DesktopWidget::Disk)),
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
                     top: match widget {
                         Some(Island::Memory) => Some(true),
@@ -608,6 +616,20 @@ impl App {
             Tick::Haul => self.haul(),
             Tick::Look => {
                 self.look_around();
+                if !self.run.hands_off {self.explorer_style.sync(&self.st);}
+                let sampling = self.desktops.iter().any(|d| d.wants_stats());
+                let was_reading = self.desktops.iter().any(|d| d.usage_visible());
+                let status = crate::ember::sync(&mut self.desktops, &self.gfx, &self.st, &self.covered, self.game || !self.visible);
+                if !was_reading && self.desktops.iter().any(|d| d.usage_visible()) {
+                    self.after(Tick::Limits, 0);
+                }
+                if sampling != self.desktops.iter().any(|d| d.wants_stats()) {
+                    self.demand();
+                }
+                if status != self.st.desktop_status {
+                    self.st.desktop_status = status;
+                    self.dirty |= topic::VIEW;
+                }
                 self.after(Tick::Look, 2000);
             }
             Tick::Cover => taskbar::cover_again(),
@@ -668,13 +690,24 @@ impl App {
             }
             Tick::Github => {
                 if !self.st.cfg.feeds.github.is_empty() {
+                    if crate::ember::has(&self.st.cfg, smooth_core::config::DesktopWidget::Github) {jobs::commits(&self.link,&self.st.cfg.feeds.github);}
                     jobs::github(&self.link, &self.st.cfg.feeds.github);
                     self.after(Tick::Github, 60 * 60_000);
                 }
             }
             Tick::Limits => {
-                jobs::limits(&self.link, &self.st.cfg.ai);
-                self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
+                if !self.limits_busy {
+                    self.limits_busy = true;
+                    jobs::limits(&self.link, &self.st.cfg.ai);
+                }
+                let desktop = self.desktops.iter().any(|d| d.usage_visible());
+                let bar = self.st.cfg.bar.order.contains(&Island::Ai) && self.screens.iter().any(|s| s.side == Side::Here);
+                let panel = matches!(self.panel(), Some(What::Widget(Island::Ai) | What::Settings(Page::Ai)));
+                let active = self.visible && !self.game && (desktop || bar || panel);
+                if active && self.st.dashboard.due(&self.st.cfg.ai) {
+                    self.cursor_dashboard(crate::providers::Action::Refresh);
+                }
+                self.after(Tick::Limits, if active { 10_000 } else { 60_000 });
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
@@ -689,7 +722,7 @@ impl App {
                 self.dirty |= topic::APPS | topic::PILL;
             }
             Tick::Update => {
-                if self.st.cfg.general.updates && !self.st.update.busy() {
+                if crate::ember::UPSTREAM_INSTALL && self.st.cfg.general.updates && !self.st.update.busy() {
                     crate::update::look(&self.link);
                     self.after(Tick::Update, LOOK);
                 }
@@ -783,6 +816,8 @@ impl App {
             Ev::Visible(on) => {
                 self.screen_time();
                 self.visible = on;
+                self.after(Tick::Look, 0);
+                if on {self.after(Tick::Limits, 0);}
                 self.dirty |= topic::CLOCK;
             }
             Ev::Power => {
@@ -908,6 +943,9 @@ impl App {
         if self.st.active != h {
             self.screen_time();
             self.st.active = h;
+            if !self.run.hands_off && self.st.cfg.look.ember_explorer {
+                self.explorer_style.sync(&self.st);
+            }
             self.st.attention.remove(&h);
             self.dirty |= topic::APPS;
         }
@@ -924,10 +962,16 @@ impl App {
             }
             Msg::Track(t) => {
                 let new = t.as_ref().and_then(|t| t.cover.clone());
+                let playback_changed = match (&st.track, &t) {
+                    (Some(a), Some(b)) => a.playing != b.playing || a.title != b.title || a.artist != b.artist
+                        || a.cover.as_ref().map(std::sync::Arc::as_ptr) != b.cover.as_ref().map(std::sync::Arc::as_ptr),
+                    (None, None) => false,
+                    _ => true,
+                };
                 match new {
                     Some(p) => {
                         if !st.cover.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(&c.0, &p)) {
-                            let tint = smooth_core::color::accent(&p.rgba());
+                            let tint = smooth_core::color::accent(&p.shrink(80,80).rgba());
                             st.cover = Some((p.clone(), Bitmap::new(p.w, p.h, p.bgra.clone()), tint));
                         }
                     }
@@ -935,6 +979,9 @@ impl App {
                 }
                 st.track = t;
                 self.dirty |= topic::MEDIA;
+                if playback_changed && crate::ember::has(&st.cfg, smooth_core::config::DesktopWidget::Player) {
+                    self.after(Tick::Look, 80);
+                }
             }
             Msg::Levels(v) => {
                 let playing = st.track.as_ref().is_some_and(|t| t.playing);
@@ -1001,7 +1048,8 @@ impl App {
                     self.after(Tick::Cover, 300);
                 }
             }
-            Msg::Stats(s, top) => {
+            Msg::Stats(s, top, gpu) => {
+                st.gpu=gpu;
                 st.cpu.push_back(s.cpu);
                 st.traffic.push_back((s.down as f32, s.up as f32));
                 while st.cpu.len() > 60 {
@@ -1107,11 +1155,15 @@ impl App {
                 st.events = v;
                 self.dirty |= topic::AGENDA;
             }
+            Msg::EmberCommits(user, values) => { if user==st.cfg.feeds.github {st.commits=values;} }
             Msg::Github(v) => {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
             }
+            Msg::Cursor(interactive, data) => self.cursor_result(interactive, data),
             Msg::Limits(accounts, found) => {
+                let accounts = st.dashboard.combine(accounts, &st.cfg.ai, util::now());
+                self.limits_busy = false;
                 if st.found.codex_since != found.codex_since {
                     // A new account's lower usage is not a reset of the previous plan.
                     self.used_up.retain(|(id, _, _), _| id != "codex");
@@ -1230,6 +1282,7 @@ impl App {
         }
     }
     fn build(&mut self) -> Result<()> {
+        self.desktops.clear();
         self.screens.clear();
         for m in self.monitors() {
             self.screens.push(Overlay::new(&self.gfx, &self.st, &m)?);
@@ -1325,6 +1378,13 @@ impl App {
             keys::stop();
         }
     }
+    pub fn reload_desktop(&mut self) {
+        self.desktops.clear();
+        self.st.desktop_status.clear();
+        self.dirty |= topic::VIEW;
+        self.after(Tick::Look, 0);
+    }
+
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
         self.take_keys();
@@ -1470,6 +1530,7 @@ impl App {
         let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
         if game != self.game {
             self.game = game;
+            if !game {self.after(Tick::Limits, 0);}
             if game {
                 self.close(false);
                 self.take_keys();
@@ -1725,12 +1786,15 @@ impl App {
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
-            What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Ai) => {
+                self.screen_time();
+                self.after(Tick::Limits, 0);
+            }
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
-            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
+            What::Widget(Island::Memory | Island::Gpu | Island::Cpu | Island::Disk | Island::Network) => {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
@@ -2021,6 +2085,7 @@ impl App {
                 self.st.timer = Some(Timer { total: t.total, ends: Instant::now() + left, paused: t.paused.then_some(left), focus: t.focus });
             }
         }
+        if !crate::ember::UPSTREAM_INSTALL {return}
         let was = self.memory.clone();
         let own = Version::own();
         let news = self.memory.begin(own);
@@ -2048,7 +2113,7 @@ impl App {
         }
     }
     pub fn look_for_update(&mut self) {
-        if !self.st.update.busy() {
+        if crate::ember::UPSTREAM_INSTALL && !self.st.update.busy() {
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;
             crate::update::look(&self.link);
@@ -2114,6 +2179,12 @@ impl App {
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
+        if was.look != now.look || was.desktop != now.desktop { self.after(Tick::Look, 100); }
+        let github = smooth_core::config::DesktopWidget::Github;
+        if !crate::ember::has(&was, github) && crate::ember::has(&now, github) && !now.feeds.github.is_empty() {
+            jobs::commits(&self.link,&now.feeds.github);
+        }
+        if was.feeds.github!=now.feeds.github {self.st.commits=None;}
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);

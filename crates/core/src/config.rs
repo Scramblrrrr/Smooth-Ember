@@ -96,6 +96,7 @@ pub enum Island {
     Pill,
     Apps,
     Memory,
+    Gpu,
     Cpu,
     Disk,
     Network,
@@ -113,6 +114,7 @@ impl Island {
         Island::Pill,
         Island::Apps,
         Island::Memory,
+        Island::Gpu,
         Island::Cpu,
         Island::Disk,
         Island::Network,
@@ -123,7 +125,7 @@ impl Island {
         Island::Tray,
         Island::ShowDesktop,
     ];
-    /// The pill and the apps are the bar itself; the rest can be switched off.
+    /// These anchors keep their place in the saved order even when the app group is empty.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
     }
@@ -134,6 +136,7 @@ impl Island {
 pub struct Config {
     pub general: General,
     pub look: Look,
+    pub desktop: DesktopLayout,
     pub bar: Bar,
     pub home: Home,
     pub weather: WeatherCfg,
@@ -142,6 +145,74 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+}
+
+/// None follows the original switches. An empty list is an intentionally clear desktop.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopLayout {
+    pub main: Option<Vec<Placement>>,
+    pub left: Option<Vec<Placement>>,
+    pub tv: Option<Vec<Placement>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DesktopWidget {
+    #[default]
+    Clock,
+    Date,
+    Weather,
+    Player,
+    Calendar,
+    Usage,
+    Github,
+    System,
+    Cpu,
+    Gpu,
+    Ram,
+    Disk,
+}
+
+/// Centre in a 1920 by 1080 reference frame. Scale is a percentage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Placement {
+    pub kind: DesktopWidget,
+    pub x: i32,
+    pub y: i32,
+    pub scale: u16,
+    pub accent: u8,
+    pub style: u8,
+    pub format: u8,
+    pub date: bool,
+    pub offset_minutes: i16,
+    pub tint: i8,
+}
+impl Default for Placement {
+    fn default() -> Self {
+        Self { kind: DesktopWidget::Clock, x: 960, y: 540, scale: 100, accent: 0, style: 0, format: 0, date: true, offset_minutes: 0, tint: 0 }
+    }
+}
+impl Placement {
+    pub const MAX_COUNT: usize = 20;
+    pub fn max_scale(self) -> u16 {
+        if self.kind == DesktopWidget::System {
+            190
+        } else {
+            200
+        }
+    }
+    pub fn repair(&mut self) {
+        self.x = self.x.clamp(0, 1920);
+        self.y = self.y.clamp(0, 1080);
+        self.scale = self.scale.clamp(40, self.max_scale());
+        self.accent = self.accent.min(5);
+        self.style = self.style.min(2);
+        self.format = self.format.min(2);
+        self.offset_minutes = self.offset_minutes.clamp(-1440, 1440);
+        self.tint = self.tint.clamp(-50, 50);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -178,6 +249,22 @@ pub struct Look {
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
+    pub ember_explorer: bool,
+    pub ember_overlay: bool,
+    pub ember_desktop: bool,
+    pub ember_compatibility: bool,
+    pub ember_ripple: bool,
+    pub ember_mist: bool,
+    pub ember_calendar: bool,
+    pub ember_usage: bool,
+    pub ember_activity: bool,
+    pub ember_system: bool,
+    pub ember_clock: bool,
+    pub ember_weather: bool,
+    pub ember_artwork: bool,
+    pub ember_music: u8,
+    pub ember_speed: u8,
+    pub ember_size: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -188,6 +275,10 @@ pub struct Bar {
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
+    /// Visibility only. Keep the user's pins and window order when buttons are hidden.
+    pub show_pinned_apps: bool,
+    pub show_open_apps: bool,
+    pub show_start_button: bool,
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
@@ -209,6 +300,22 @@ pub struct Bar {
 }
 
 impl Bar {
+    /// Place a newly enabled GPU next to memory, preserving manual arrangements on reload.
+    pub fn set_island(&mut self, island: Island, enabled: bool) {
+        if island.fixed() || self.order.contains(&island) == enabled {
+            return;
+        }
+        if !enabled {
+            self.order.retain(|i| *i != island);
+        } else if island == Island::Gpu {
+            let after_memory = self.order.iter().position(|i| *i == Island::Memory).map(|at| at + 1);
+            let at = after_memory.or_else(|| self.order.iter().position(|i| *i == Island::Cpu)).unwrap_or(self.order.len());
+            self.order.insert(at, island);
+        } else {
+            self.order.push(island);
+        }
+    }
+
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
@@ -292,6 +399,10 @@ pub struct Ai {
     /// Read what the Claude app and Claude Code tell.
     pub claude: bool,
     pub codex: bool,
+    pub cursor: bool,
+    pub grok_bot: bool,
+    pub cursor_link: bool,
+    pub activity_fallback: bool,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
     pub number: Number,
@@ -332,6 +443,22 @@ impl Default for Look {
             speed: MotionSpeed::Normal,
             marquee: true,
             album_colour: true,
+            ember_explorer: false,
+            ember_overlay: false,
+            ember_desktop: true,
+            ember_compatibility: false,
+            ember_ripple: true,
+            ember_mist: true,
+            ember_calendar: true,
+            ember_usage: true,
+            ember_activity: true,
+            ember_system: true,
+            ember_clock: true,
+            ember_weather: true,
+            ember_artwork: true,
+            ember_music: 0,
+            ember_speed: 1,
+            ember_size: 1,
         }
     }
 }
@@ -343,6 +470,9 @@ impl Default for Bar {
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
+            show_pinned_apps: true,
+            show_open_apps: true,
+            show_start_button: true,
             floating_panels: false,
             hide: Hide::Never,
             reserve_space: true,
@@ -392,7 +522,21 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self {
+            t3: true,
+            claude: true,
+            codex: true,
+            cursor: true,
+            grok_bot: true,
+            cursor_link: false,
+            activity_fallback: false,
+            sources: vec![],
+            number: Number::Fullest,
+            count: Count::Left,
+            detail: Detail::Rings,
+            warn: true,
+            accounts: BTreeMap::new(),
+        }
     }
 }
 impl Ai {
@@ -427,6 +571,7 @@ impl Config {
         let mut c = Config {
             general: section(&t, "general"),
             look: section(&t, "look"),
+            desktop: section(&t, "desktop"),
             bar: section(&t, "bar"),
             home: section(&t, "home"),
             weather: section(&t, "weather"),
@@ -444,6 +589,10 @@ impl Config {
         self.home.notifications || self.alerts.in_pill || self.alerts.codes
     }
     pub fn repair(&mut self) {
+        for items in [&mut self.desktop.main, &mut self.desktop.left, &mut self.desktop.tv].into_iter().flatten() {
+            items.truncate(Placement::MAX_COUNT);
+            items.iter_mut().for_each(Placement::repair);
+        }
         // A language this version does not have, from a newer one or a typo, follows the system.
         if crate::i18n::find(&self.general.language).is_none() {
             self.general.language = crate::i18n::AUTO.into();
@@ -481,6 +630,39 @@ impl Config {
 mod tests {
     use super::*;
     #[test]
+    fn desktop_layout_roundtrip_and_upgrade() {
+        let c = Config::parse("[look]\nember_clock=false\n[desktop]\nmain=[]\ntv=[{kind='clock',style=2,x=812,scale=157,offset_minutes=-90},{kind='player'}]");
+        assert_eq!(c.desktop.main, Some(vec![]));
+        assert!(c.desktop.left.is_none());
+        let tv = c.desktop.tv.as_ref().unwrap();
+        assert_eq!((tv[0].scale, tv[0].style, tv[0].x, tv[0].offset_minutes), (157, 2, 812, -90));
+        assert_eq!((tv[1].kind, tv[1].scale), (DesktopWidget::Player, 100));
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        let mut old = Config::parse("[look]\nember_clock=false");
+        assert_eq!(old.desktop, DesktopLayout::default());
+        assert!(!old.look.ember_clock);
+        old.desktop.left = Some(vec![Placement { scale: 0, y: -100, accent: 88, style: 5, ..Placement::default() }; 100]);
+        old.repair();
+        let left = old.desktop.left.unwrap();
+        assert_eq!(left.len(), Placement::MAX_COUNT);
+        assert_eq!((left[0].scale, left[0].y, left[0].accent, left[0].style), (40, 0, 5, 2));
+    }
+    #[test]
+    fn app_button_visibility_preserves_older_layouts_and_pins() {
+        let mut c = Config::parse("[bar]\npins = [\"mail\", \"terminal\"]\norder = [\"apps\", \"status\", \"ai\", \"pill\"]");
+        assert!(c.bar.show_pinned_apps && c.bar.show_open_apps && c.bar.show_start_button);
+        let order = c.bar.order.clone();
+        for mask in 0..8 {
+            c.bar.show_pinned_apps = mask & 1 != 0;
+            c.bar.show_open_apps = mask & 2 != 0;
+            c.bar.show_start_button = mask & 4 != 0;
+            let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
+            assert_eq!(saved.bar, c.bar);
+            assert_eq!(saved.bar.order, order);
+            assert_eq!(saved.bar.pins.unwrap(), ["mail", "terminal"]);
+        }
+    }
+    #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");
         assert!(!c.bar.middle_click_closes);
@@ -501,6 +683,22 @@ mod tests {
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn gpu_is_opt_in_and_keeps_a_custom_bar_order() {
+        use Island::*;
+        let mut c = Config::parse("[bar]\norder = [\"network\", \"memory\", \"apps\", \"pill\", \"status\"]");
+        let original = vec![Network, Memory, Apps, Pill, Status];
+        assert_eq!(c.bar.order, original);
+        assert!(!Config::default().bar.order.contains(&Gpu));
+        c.bar.set_island(Gpu, true);
+        c.bar.set_island(Gpu, true);
+        assert_eq!(c.bar.order, [Network, Memory, Gpu, Apps, Pill, Status]);
+        c.bar.order.swap(2, 3);
+        assert_eq!(Config::parse(&toml::to_string(&c).unwrap()).bar.order, c.bar.order);
+        c.bar.set_island(Gpu, false);
+        assert_eq!(c.bar.order, original);
     }
 
     #[test]

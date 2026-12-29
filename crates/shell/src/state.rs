@@ -77,6 +77,8 @@ pub enum Menu {
 pub enum Page {
     General,
     Look,
+    Ember,
+    Arrange,
     Bar,
     Home,
     Search,
@@ -88,7 +90,7 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Ember, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -151,6 +153,11 @@ pub enum Claude {
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
+    Cursor(crate::providers::Action),
+    ExplorerPreset,
+    ReloadDesktop,
+    Arrange(crate::ember::editor::Action),
+    MoveWidget(usize, f32, bool),
     None,
     Open(What),
     Toggle(What),
@@ -227,7 +234,6 @@ pub enum Act {
     Autostart(bool),
     Claude(Claude),
     /// Ask for a new version now.
-    LookForUpdate,
     Update,
     ColorPicker,
     Quit,
@@ -383,6 +389,9 @@ pub struct State {
     pub plans: Vec<os::power::Plan>,
     pub in_use: os::privacy::InUse,
 
+    pub desktop_status: String,
+    pub editor: crate::ember::editor::Editor,
+    pub gpu: Option<(u32,u32)>,
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
@@ -406,7 +415,9 @@ pub struct State {
     pub stash: Stash,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
+    pub dashboard: crate::providers::Dashboard,
     pub found: crate::jobs::Found,
+    pub commits: Option<Vec<(Date,u32)>>,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
@@ -472,6 +483,9 @@ impl State {
             mode: None,
             plans: vec![],
             in_use: Default::default(),
+            desktop_status: String::new(),
+            editor: Default::default(),
+            gpu: None,
             stats: Default::default(),
             cpu: Default::default(),
             traffic: Default::default(),
@@ -491,7 +505,9 @@ impl State {
             stash: Default::default(),
             screen: Default::default(),
             accounts: vec![],
+            dashboard: Default::default(),
             found: Default::default(),
+            commits: None,
             github: vec![],
             update: Update::default(),
             wallpaper: None,
@@ -581,6 +597,18 @@ impl State {
         }
         smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
     }
+    /// Only the visible buttons participate in sizing and overflow. Keep tasks_on
+    /// intact for Win+number, so hiding buttons doesn't change keyboard shortcuts.
+    pub fn bar_tasks(&self, monitor: isize) -> Vec<Task> {
+        let b = &self.cfg.bar;
+        let pins = b.show_pinned_apps && (!self.own_only(monitor) || monitor == self.main);
+        if !pins && !b.show_open_apps {
+            return Vec::new();
+        }
+        let mut tasks = self.tasks_on(monitor);
+        tasks.retain(|t| (pins && t.pinned) || (b.show_open_apps && !t.windows.is_empty()));
+        tasks
+    }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
         let all: Vec<_> = self.wins.iter().filter(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect();
@@ -664,6 +692,33 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn app_visibility_is_a_union_and_does_not_change_shortcuts() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.main = 1;
+        let pins = vec!["closed".to_owned(), "both".to_owned()];
+        st.taskbar_pins = pins.clone();
+        st.tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &[(1, "both".into()), (2, "running".into())], &[]);
+        let original = st.tasks_on(1);
+        let visible = |st: &State, monitor| st.bar_tasks(monitor).into_iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(visible(&st, 1), ["closed", "both", "running"]);
+        st.cfg.bar.show_pinned_apps = false;
+        assert_eq!(visible(&st, 1), ["both", "running"]);
+        st.cfg.bar.show_open_apps = false;
+        assert!(visible(&st, 1).is_empty());
+        assert_eq!(st.tasks_on(1), original);
+        assert_eq!(st.pins(), pins);
+        st.cfg.bar.show_pinned_apps = true;
+        assert_eq!(visible(&st, 1), ["closed", "both"]);
+        st.cfg.bar.apps_on = AppsOn::Own;
+        st.wins.push(os::wins::Win { hwnd: 1, title: "x".into(), aumid: "both".into(), exe: String::new(), pid: 1, minimized: false, monitor: 2 });
+        assert_eq!(visible(&st, 1), ["closed", "both"]);
+        assert!(visible(&st, 2).is_empty());
+        st.cfg.bar.show_open_apps = true;
+        st.cfg.bar.show_pinned_apps = false;
+        assert!(visible(&st, 1).is_empty());
+        assert_eq!(visible(&st, 2), ["both"]);
+    }
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });

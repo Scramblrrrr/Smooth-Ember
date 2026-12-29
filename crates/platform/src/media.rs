@@ -164,7 +164,7 @@ fn cover(r: &IRandomAccessStreamReference) -> Option<Pixels> {
     rd.LoadAsync(n as u32).ok()?.join().ok()?;
     let mut b = vec![0u8; n as usize];
     rd.ReadBytes(&mut b).ok()?;
-    image::decode(&b, 400).ok()
+    image::decode_cover(&b).ok()
 }
 
 struct Watch {
@@ -281,6 +281,8 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 let same = matches!((&watch, &chosen), (Some(w), Some(c)) if w.session == *c);
                 if !same {
                     watch = chosen.and_then(|c| Watch::new(c, &own).ok());
+                    // A new source can briefly have no metadata of its own.
+                    song = Default::default();
                     cmd = Cmd::Song;
                 }
             }
@@ -295,14 +297,15 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 };
                 if cmd == Cmd::Song {
                     if let Ok(p) = s.TryGetMediaPropertiesAsync().and_then(|a| a.join()) {
-                        let title = p.Title().map(|t| t.to_string()).unwrap_or_default();
-                        let artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
+                        let title = p.Title().map(|t| single_line(&t.to_string())).unwrap_or_default();
+                        let artist = p.Artist().map(|t| single_line(&t.to_string())).unwrap_or_default();
                         let new = p.Thumbnail().ok().and_then(|t| cover(&t));
-                        // Keep the same picture object when nothing changed, so nothing is redrawn.
-                        let keep = song.0 == title && song.1 == artist && song.2.as_deref() == new.as_ref();
-                        if !keep {
-                            song = (title, artist, new.map(Arc::new));
+                        // Keep the uploaded texture across songs on the same album.
+                        if song.2.as_deref() != new.as_ref() {
+                            song.2 = new.map(Arc::new);
                         }
+                        song.0 = title;
+                        song.1 = artist;
                     }
                 }
             } else {
@@ -327,4 +330,19 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         }
     });
     tx
+}
+
+fn single_line(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_fits_one_line_even_for_multiline_sources() {
+        assert_eq!(single_line("  夜空\n\r  Live\t 🎵 "), "夜空 Live 🎵");
+        assert!(single_line(" \r\n").is_empty());
+    }
 }

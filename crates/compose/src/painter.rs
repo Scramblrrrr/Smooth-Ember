@@ -443,13 +443,24 @@ impl<'a> Painter<'a> {
     }
     /// Draw inside `r` as if it were a painter of its own.
     pub fn inner(&mut self, r: Rect, draw: impl FnOnce(&mut Painter)) {
-        let base = Matrix3x2 { M31: self.base.M31 + r.x * self.scale, M32: self.base.M32 + r.y * self.scale, ..self.base };
-        let mut p = Painter::new(self.dc, self.gfx, base, self.scale, (r.w, r.h));
+        self.scaled(r, 1., draw)
+    }
+    /// Paint in local units, keeping the outer clipping region and native text rendering.
+    pub fn scaled(&mut self, r: Rect, zoom: f32, draw: impl FnOnce(&mut Painter)) {
+        let scale = self.scale * zoom;
+        let base = Matrix3x2 { M11: scale, M22: scale, M31: self.base.M31 + r.x * self.scale, M32: self.base.M32 + r.y * self.scale, ..self.base };
+        let mut p = Painter::new(self.dc, self.gfx, base, scale, (r.w / zoom, r.h / zoom));
         // Things may stick out of `r`, so only the outer limits count.
-        p.seen = self.seen.offset(-r.x, -r.y);
+        let s = self.seen.offset(-r.x, -r.y);
+        p.seen = rect(s.x / zoom, s.y / zoom, s.w / zoom, s.h / zoom);
         draw(&mut p);
         drop(p);
         unsafe { self.dc.SetTransform(&self.base) }
+    }
+    pub fn segment(&self, a: (f32, f32), b: (f32, f32), width: f32, col: Color) {
+        if let Some(brush) = self.brush(col) {
+            unsafe { self.dc.DrawLine(v2(a.0, a.1), v2(b.0, b.1), &brush, width, &self.gfx.shared.round) }
+        }
     }
     pub fn clip(&mut self, a: Rect) {
         unsafe { self.dc.PushAxisAlignedClip(&r(a), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) }

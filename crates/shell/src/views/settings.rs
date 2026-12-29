@@ -4,7 +4,7 @@ use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::*;
-use smooth_core::date::minutes;
+
 use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
 use smooth_core::usage::seats;
@@ -21,6 +21,8 @@ fn page(p: Page) -> (char, &'static str) {
     match p {
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),
+        Page::Ember => (g::HOME, "Ember"),
+        Page::Arrange => (g::EDIT, "Arrange widgets"),
         Page::Bar => (g::APPS, tr("Bar")),
         Page::Home => (g::HOME, tr("Home panel")),
         Page::Search => (g::SEARCH, tr("Start and search")),
@@ -34,6 +36,7 @@ fn page(p: Page) -> (char, &'static str) {
 }
 
 pub fn draw(ui: &mut Ui, p: Page) {
+    if p == Page::Arrange { return crate::ember::editor::draw(ui); }
     let c = ui.c;
     let mut a = ui.p.area();
     let mut nav = a.cut_left(NAV).inset(12.0, 14.0);
@@ -41,7 +44,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     top.cut_left(8.0);
     mark(ui, top.cut_left(22.0).center(20.0, 20.0));
     top.cut_left(10.0);
-    ui.text(smooth_core::APP, top, 15.0, 600, c.text);
+    ui.text("Smooth Ember", top, 15.0, 600, c.text);
     nav.cut_top(6.0);
     for x in Page::ALL {
         let r = nav.cut_top(40.0).inset(0.0, 1.5);
@@ -184,6 +187,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
         Island::Memory => tr("Memory"),
+        Island::Gpu => "GPU",
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
@@ -237,13 +241,52 @@ fn rows(l: &mut List, p: Page) {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
         }
+        Page::Arrange => {}
+        Page::Ember => {
+            l.section("Ember desktop");
+            l.button("Arrange widgets", "Add, move and style widgets on each display", "Edit layout", Act::Open(What::Settings(Page::Arrange)));
+            l.pick("Media visibility", "", picks!(cfg.look.ember_music, look.ember_music; "Playing" => 0, "Paused too" => 1, "Always" => 2, "Off" => 3));
+            l.toggle("Album artwork", "", cfg.look.ember_artwork, |c| c.look.ember_artwork ^= true);
+            l.button("Windows File Explorer", "Open a native Windows folder", "Open", Act::Url("shell:MyComputerFolder".into()));
+            l.toggle("File Explorer glass", "Match the glass, theme and accent on native folder frames", cfg.look.ember_explorer, |c| c.look.ember_explorer ^= true);
+            l.button("Explorer interior", "Copy a matching style for Windhawk’s File Explorer Styler", "Copy preset", Act::ExplorerPreset);
+            l.toggle("Desktop background", "", cfg.look.ember_desktop, |c| c.look.ember_desktop ^= true);
+            if cfg.look.ember_desktop {
+                let status = if st.desktop_status.is_empty() { "Connecting to the Windows desktop…" } else { &st.desktop_status };
+                l.button("Desktop surfaces", status, "Reload", Act::ReloadDesktop);
+                l.toggle("Compatibility mode", "Use a separate background layer. It may cover desktop icons.", cfg.look.ember_compatibility, |c| c.look.ember_compatibility ^= true);
+            }
+            l.toggle("Keep my wallpaper", "Transparent widget layer over the existing background", cfg.look.ember_overlay, |c| c.look.ember_overlay ^= true);
+            l.toggle("Moving ripple light", "", cfg.look.ember_ripple, |c| c.look.ember_ripple ^= true);
+            l.toggle("Mist trail", "", cfg.look.ember_mist, |c| c.look.ember_mist ^= true);
+            l.pick("Light speed", "", picks!(cfg.look.ember_speed, look.ember_speed; "Slow" => 0, "Normal" => 1, "Fast" => 2));
+            l.section("Default layouts");
+            if cfg.desktop.left.is_none() {
+                l.toggle("Calendar", "", cfg.look.ember_calendar, |c| c.look.ember_calendar ^= true);
+                l.toggle("Weekly AI usage", "", cfg.look.ember_usage, |c| c.look.ember_usage ^= true);
+                l.toggle("GitHub activity", "", cfg.look.ember_activity, |c| c.look.ember_activity ^= true);
+                l.toggle("System monitor", "", cfg.look.ember_system, |c| c.look.ember_system ^= true);
+            }
+            if cfg.desktop.main.is_none() {
+                l.toggle("Clock and date", "", cfg.look.ember_clock, |c| c.look.ember_clock ^= true);
+                l.toggle("Weather", "", cfg.look.ember_weather, |c| c.look.ember_weather ^= true);
+            }
+            if cfg.desktop.main.is_none() || cfg.desktop.left.is_none() {
+                l.pick("Default size", "", picks!(cfg.look.ember_size, look.ember_size; "Small" => 0, "Normal" => 1, "Large" => 2));
+            }
+            l.note("Custom layouts use individual sizes. Reset a display in Edit layout to restore its default widgets.");
+        }
         Page::Bar => {
+            l.section("App buttons");
+            l.toggle("Show pinned apps", "Keep your shortcuts on the bar even when closed", cfg.bar.show_pinned_apps, |c| c.bar.show_pinned_apps ^= true);
+            l.toggle("Show open apps", "Show running apps, including ones you haven’t pinned", cfg.bar.show_open_apps, |c| c.bar.show_open_apps ^= true);
+            l.toggle("Show Start button", "Turn off all three to remove the entire app section", cfg.bar.show_start_button, |c| c.bar.show_start_button ^= true);
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             if cfg.bar.all_screens {
                 l.pick(
-                    tr("Open apps"),
+                    "Apps across displays",
                     tr("On the bar of each screen"),
                     picks!(cfg.bar.apps_on, bar.apps_on; tr("All") => AppsOn::Everywhere, tr("All on main") => AppsOn::MainAndOwn, tr("Only its own") => AppsOn::Own),
                 );
@@ -264,7 +307,8 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+                let hint = if i == Island::Gpu { "NVIDIA · NVML" } else { "" };
+                l.switch(island_name(i), hint, on, Act::Set(Rc::new(move |c| c.bar.set_island(i, !on))));
             }
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
@@ -388,7 +432,24 @@ fn rows(l: &mut List, p: Page) {
             let mut ways = vec![(tr("Off"), Claude::Off), (tr("App"), Claude::App), ("Claude Code", Claude::Code)];
             ways.retain(|w| w.1 != Claude::App || st.found.claude);
             l.choose("Claude", sub, &ways.into_iter().map(|(n, c)| (n.to_string(), now == c, Act::Claude(c))).collect::<Vec<_>>());
-            l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
+            l.toggle("Codex", "Checks local readings every 10 seconds while active", cfg.ai.codex, |c| c.ai.codex ^= true);
+            l.toggle("Cursor", "Show Cursor plan limits when available", cfg.ai.cursor, |c| c.ai.cursor ^= true);
+            l.toggle("Grok Bot", "Use the local weekly cache or Cursor dashboard", cfg.ai.grok_bot, |c| c.ai.grok_bot ^= true);
+            {
+                use crate::providers::Action as Link;
+                let d = &st.dashboard;
+                if d.busy {
+                    l.row("Cursor dashboard", "Waiting for the dashboard…", 0.0);
+                } else if cfg.ai.cursor_link {
+                    l.button("Cursor dashboard", d.status(), "Refresh", Act::Cursor(Link::Refresh));
+                    if d.failed { l.button("Sign in again", "Reconnect to the Cursor dashboard", "Sign in", Act::Cursor(Link::Connect)); }
+                    l.button("Automatic refresh", "Every 5 minutes while active. Keeps your sign-in locally.", "Stop", Act::Cursor(Link::Stop));
+                } else if cfg.ai.cursor || cfg.ai.grok_bot {
+                    l.button("Cursor dashboard", d.status(), "Connect", Act::Cursor(Link::Connect));
+                    l.note("Sign in to Cursor in an isolated window for Cursor and Grok Bot quotas. Refreshes every 5 minutes while active.");
+                }
+                l.toggle("Show app time if unavailable", "Label foreground time separately from usage limits", cfg.ai.activity_fallback, |c| c.ai.activity_fallback ^= true);
+            }
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {
@@ -404,7 +465,7 @@ fn rows(l: &mut List, p: Page) {
             if !st.accounts.is_empty() {
                 l.section(tr("Accounts"));
                 for (p, seat) in st.accounts.iter().zip(seats(&cfg.ai, &st.accounts)) {
-                    let used = p.main(cfg.ai.number, utc(st)).map_or(String::new(), |w| limit(&cfg.ai, w.used));
+                    let used = p.main(cfg.ai.number, utc(st)).map_or(String::new(), |w| limit(&cfg.ai, crate::providers::displayed_usage(p, w.used)));
                     let sub = if p.maker == p.name { used } else { format!("{}, {used}", p.maker) };
                     let to = |s: Seat| -> Change {
                         let id = p.id.clone();
@@ -468,18 +529,7 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::About => {
             l.section(smooth_core::APP);
-            let u = &st.update;
-            let title = format!("{} {}", tr("Version"), Version::own());
-            let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
-            match (&u.stage, u.newer()) {
-                (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-                (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
-                (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
-                (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
-                (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
-                (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
-            }
-            l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
+            l.note(&format!("Smooth Ember {} · Local build · Updates managed separately",Version::own()));
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }
@@ -487,7 +537,7 @@ fn rows(l: &mut List, p: Page) {
 }
 
 /// Limits from anywhere, in the format of `usage::own`.
-const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
+const EXAMPLE: &str = r#"{"accounts":[{"name":"Cursor","windows":[{"used":8,"of":20}]},{"name":"Grok Bot","windows":[{"used":15,"minutes":10080}]}]}"#;
 
 fn accent(l: &mut List) {
     let st = l.ui.st;

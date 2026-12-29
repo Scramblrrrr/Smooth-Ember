@@ -19,15 +19,27 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let order = &st.cfg.bar.order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
-    // Keep the user's position in the order even when all favourite apps are closed.
-    items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
-    // The apps take what the others leave.
-    let n = st.tasks_on(ctx.monitor).len();
+    // Skip an empty group before fitting widgets, including its padding and gap.
+    // Leave the saved order untouched so it can return to its original position.
+    let n = st.bar_tasks(ctx.monitor).len();
+    let show_apps = order.contains(&Island::Apps) && (n > 0 || st.cfg.bar.show_start_button);
+    items.retain(|i| match i.kind {
+        Island::Tray => i.w > 0.0,
+        Island::Apps => show_apps,
+        _ => true,
+    });
+    let pad = 2.0 * bar::APP_PAD + if st.cfg.bar.show_start_button { bar::SLOT } else { 0.0 };
+    ctx.apps = 0;
     loop {
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
-        let (least, room) = (10.0 + bar::SLOT, ctx.w - MARGIN * 2.0 - others);
-        ctx.apps = fit_apps(n, bar::SLOT, least, room);
-        if ctx.apps >= n.min(4) && room >= least {
+        let room = ctx.w - MARGIN * 2.0 - others;
+        if show_apps {
+            ctx.apps = fit_apps(n, bar::SLOT, pad, room);
+            if ctx.apps >= n.min(4) && room >= pad {
+                break;
+            }
+        } else if room + GAP >= 0.0 {
+            // Without the app group, the final widget needs no trailing gap.
             break;
         }
         // Too tight: apps matter more than the widgets, and those furthest from the pill go first.
@@ -117,6 +129,59 @@ mod tests {
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
+    }
+    #[test]
+    fn no_app_buttons_releases_the_entire_group_for_counters() {
+        use Island::*;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920., 1080.);
+        st.cfg.bar.order = vec![Ai, Network, Memory, Gpu, Cpu, Disk, Status, Pill, Apps];
+        st.tasks = (0..24).map(|i| smooth_core::tasks::Task { id: i.to_string(), pinned: i < 12, windows: vec![i] }).collect();
+        let saved = st.cfg.bar.order.clone();
+        for edge in [Edge::Top, Edge::Bottom] {
+            st.cfg.bar.edge = edge;
+            st.cfg.bar.show_pinned_apps = true;
+            st.cfg.bar.show_open_apps = true;
+            st.cfg.bar.show_start_button = true;
+            let before = islands(&st, &sh, &mut ctx, None);
+            assert!(ctx.apps > 0 && ctx.apps < st.tasks.len());
+            st.cfg.bar.show_open_apps = false;
+            st.cfg.bar.show_pinned_apps = false;
+            let start = islands(&st, &sh, &mut ctx, None);
+            assert_eq!(ctx.apps, 0);
+            assert_eq!(start.last().unwrap().1.w, 2. * bar::APP_PAD + bar::SLOT);
+            st.cfg.bar.show_start_button = false;
+            let empty = islands(&st, &sh, &mut ctx, None);
+            assert_eq!(ctx.apps, 0);
+            assert_eq!(empty.iter().map(|i| i.0).collect::<Vec<_>>(), saved[..saved.len()-1]);
+            assert!(empty.windows(2).all(|pair| pair[0].1.right() + GAP == pair[1].1.x));
+            // Even on an exact fit, no invisible slot or gap can displace AI or PC counters.
+            let mut narrow = Ctx { w: empty.last().unwrap().1.right() - empty[0].1.x + 2. * MARGIN, ..ctx };
+            let fitted = islands(&st, &sh, &mut narrow, None);
+            assert_eq!(fitted.len(), empty.len());
+            assert_eq!(fitted[0].1.x, MARGIN);
+            assert_eq!(fitted.last().unwrap().1.right(), narrow.w - MARGIN);
+            st.cfg.bar.show_open_apps = true;
+            let open = islands(&st, &sh, &mut ctx, None);
+            assert_eq!(open.last().unwrap().1.w, 2. * bar::APP_PAD + (ctx.apps + 1) as f32 * bar::SLOT);
+            st.cfg.bar.show_start_button = true;
+            st.cfg.bar.show_pinned_apps = true;
+            assert_eq!(islands(&st, &sh, &mut ctx, None), before);
+            assert_eq!(st.cfg.bar.order, saved);
+        }
+    }
+    #[test]
+    fn gpu_stays_next_to_memory_without_layout_jumps() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.look.ember_desktop = false;
+        st.cfg.bar.set_island(Island::Gpu, true);
+        let before = islands(&st, &sh, &mut ctx, None);
+        assert!(before.windows(2).any(|pair| pair[0].0 == Island::Memory && pair[1].0 == Island::Gpu));
+        for sample in [(0, 30), (100, 84)] {
+            st.gpu = Some(sample);
+            assert_eq!(islands(&st, &sh, &mut ctx, None), before);
+        }
     }
     #[test]
     fn tray_only_takes_space_for_visible_pins() {

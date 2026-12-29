@@ -35,6 +35,7 @@ pub enum Grab {
     },
     /// The slider and its box, and whether it is one of the thick ones.
     Slide(Slide, Rect, bool),
+    Widget(crate::ember::editor::Drag),
     Text(Field, Slot),
     /// An app being moved along the bar.
     App(String, isize),
@@ -162,6 +163,10 @@ impl App {
                     }
                     _ => {}
                 }
+            }
+            Grab::Widget(drag) => {
+                self.st.editor.preview = Some(drag.at(x,y));
+                self.dirty |= topic::VIEW;
             }
             Grab::Slide(s, r, thick) => {
                 let (s, r, thick) = (s.clone(), *r, *thick);
@@ -378,6 +383,13 @@ impl App {
         }
         win::capture(Some(h));
         self.grab = match (&spot.act, button) {
+            (Act::MoveWidget(index, zoom, resize), Button::Left) => {
+                self.arrange(crate::ember::editor::Action::Select(*index));
+                match self.st.editor.drag(&self.st.cfg, x,y,*zoom,*resize) {
+                    Some(drag) => Grab::Widget(drag),
+                    None => Grab::None,
+                }
+            }
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
                 self.slide(s, r, thick, x);
@@ -473,6 +485,10 @@ impl App {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
             }
+            Grab::Widget(drag) => {
+                self.st.editor.preview=None;
+                self.arrange(crate::ember::editor::Action::Change(drag.at(x,y)));
+            }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
             Grab::Island(..) => {
@@ -511,6 +527,7 @@ impl App {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Widget(_) => { self.st.editor.preview=None; self.dirty |= topic::VIEW; }
             Grab::Text(..) => {}
         }
     }

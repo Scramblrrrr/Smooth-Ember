@@ -40,7 +40,70 @@ pub fn run(args: &[String]) -> Result<()> {
         gfx.shared.set_locale(smooth_core::i18n::tag());
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        st.desktop_status = "3 of 3 displays   ·   Behind icons".to_owned();
         let name = args.first().map_or("bar", |s| s.as_str());
+        if has("quotas") {
+            let now = os::util::now();
+            st.accounts.extend(crate::allowances::dashboard(
+                &serde_json::json!({"individualUsage":{"plan":{"autoPercentUsed":0,"apiPercentUsed":0}},"billingCycleEnd":now+26*86400}),
+                &serde_json::json!({"usagePercent":0.248,"nextResetTimestampUtc":now+86400}),now));
+        }
+        if has("gpu") { st.gpu = Some((18,42)); }
+        if let Some(p) = val("cover").and_then(|p| os::image::load(p, 512).ok()) {
+            let tint = smooth_core::color::accent(&p.rgba());
+            st.cover = Some((Arc::new(p.clone()), Bitmap::new(p.w, p.h, p.bgra), tint));
+        }
+        if has("paused") { if let Some(t) = st.track.as_mut(){ t.playing=false; } }
+        if has("idle") {st.track=None}
+        if name=="settings-arrange" {
+            let cfg=Config::load(&crate::app::file("config.toml"));
+            st.cfg.desktop=cfg.desktop;
+            st.cfg.bar=cfg.bar;
+            st.cfg.look=cfg.look;
+            if cfg.weather.town.is_some(){ st.cfg.weather=cfg.weather; }
+            if has("winter"){
+                st.day = Date::new(2026, 12, 28);
+                st.now = st.day.at(2 * 60 + 15);
+                if let Some(w)=st.weather.as_mut(){w.temp=1.}
+            }
+            st.editor.screen=match val("display") {Some("left")=>1,Some("tv")=>2,_=>0};
+            st.editor.selected=val("select").and_then(|s|s.parse().ok()).unwrap_or(0);
+        }
+        if name == "explorer-preset" {
+            std::fs::write(args.get(1).map_or("Ember-Explorer.json",String::as_str),crate::explorer::preset(&st)).map_err(|_|windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+            return Ok(());
+        }
+        if let Some(role) = name.strip_prefix("ember-") {
+            let cfg = Config::load(&crate::app::file("config.toml"));
+            st.code=None;st.gpu=Some((18,42));
+            st.cfg.weather=cfg.weather;
+            st.cfg.look = cfg.look;
+            st.cfg.bar = cfg.bar;
+            st.cfg.desktop = cfg.desktop;
+            st.cfg.ai.detail = cfg.ai.detail;
+            st.cfg.ai.count = cfg.ai.count;
+            st.cfg.general = cfg.general;
+            if !has("demo") { st.user = os::util::user_name(); }
+            if has("gpu") && !st.cfg.bar.order.contains(&Island::Gpu) {
+                let index=st.cfg.bar.order.iter().position(|v|*v==Island::Memory).map_or(0,|p|p+1);
+                st.cfg.bar.order.insert(index,Island::Gpu);
+            }
+            if has("no-bar") { st.cfg.bar.order.clear(); }
+            if has("winter") {
+                st.day = Date::new(2026, 12, 28);
+                st.now = st.day.at(2 * 60 + 15);
+                if let Some(w) = st.weather.as_mut() { w.temp = 1.; }
+            }
+            if has("clean") {
+                st.cfg.bar.order.clear();
+                st.cfg.look.ember_clock = false;
+                st.cfg.look.ember_weather = false;
+                st.cfg.look.ember_music = 3;
+            }
+            let frames=val("frames").and_then(|x|x.parse::<usize>().ok()).unwrap_or(1).clamp(1,900);
+            if role=="check" {return crate::ember::check(&gfx,&mut st,args.get(1).map_or("native-check.png",String::as_str),scale,has("demo"));}
+            return crate::ember::preview(&gfx, &st, role, args.get(1).map_or("ember.png",String::as_str),scale,frames);
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && smooth_core::i18n::find(a).is_none() && !a.contains('=')).collect();
@@ -84,7 +147,7 @@ pub fn run(args: &[String]) -> Result<()> {
 }
 
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
-    let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
+    let page = |s: &str| Page::ALL.into_iter().chain([Page::Arrange]).find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
@@ -394,7 +457,7 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
 }
 
-fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
+pub(crate) fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
     for i in (1..=14).rev() {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
